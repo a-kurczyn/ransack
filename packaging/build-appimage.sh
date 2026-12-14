@@ -18,6 +18,7 @@ rm -rf "$appdir"
 install -Dm755 target/portable/ransack "$appdir/usr/bin/ransack"
 install -Dm644 packaging/ransack.desktop "$appdir/usr/share/applications/ransack.desktop"
 install -Dm644 packaging/ransack.svg "$appdir/usr/share/icons/hicolor/scalable/apps/ransack.svg"
+install -Dm644 -t "$appdir/usr/share/doc/ransack" LICENSE THIRD-PARTY-NOTICES.txt
 cp packaging/ransack.desktop packaging/ransack.svg "$appdir/"
 ln -s ransack.svg "$appdir/.DirIcon"
 ln -s usr/bin/ransack "$appdir/AppRun"

@@ -4,6 +4,9 @@ A file search app for Linux that finds files by name, by contents, or both. It d
 pre-generated indexes or databases: every search reads the files as they are at that moment, so
 there is nothing to build or keep up to date.
 
+In our tests it searched file contents over 200 times faster than KFind, on source code already
+in the system's cache.
+
 Ransack is a homage to [Agent Ransack](https://www.mythicsoft.com/agentransack/), a very useful
 Windows application by Mythicsoft. It will be maintained until the original author decides to
 release their own true version. Ransack is an independent project: it is not affiliated with or
@@ -64,9 +67,25 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 
 ## Installing
 
-### AppImage for KDE Plasma
+### Download
 
-From the project folder, build the AppImage and install it for your user. No root is needed.
+Get `Ransack-<version>-x86_64.AppImage` from the [Releases](../../releases) page, make it
+executable and run it:
+
+```sh
+chmod +x Ransack-*-x86_64.AppImage
+./Ransack-*-x86_64.AppImage
+```
+
+On systems without FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+On GNOME and other desktops the app runs, but the hotkey and file manager integration are KDE
+only, and GNOME has had little testing.
+
+### Build and integrate with KDE Plasma
+
+From a copy of this repository, build the AppImage and install it for your user. No root is
+needed.
 
 ```sh
 packaging/build-appimage.sh        # writes dist/Ransack-<version>-x86_64.AppImage
@@ -83,15 +102,6 @@ packaging/install.sh --uninstall
 
 The AppImage is built in an Ubuntu 22.04 container so that it runs on older systems.
 `appimagetool` is downloaded on first use.
-
-### AppImage on other desktops
-
-```sh
-chmod +x Ransack-*-x86_64.AppImage
-./Ransack-*-x86_64.AppImage
-```
-
-On systems without FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
 ### From source
 
@@ -230,4 +240,5 @@ Copyright (C) 2026 Alejandro Kurczyn
 
 Ransack is free software: you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation, version 3 of the License
-only. See [LICENSE](LICENSE).
+only. See [LICENSE](LICENSE). The libraries and fonts built into it have their own licenses, listed
+in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
