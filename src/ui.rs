@@ -17,6 +17,7 @@ use ransack::settings::{
     remember,
 };
 
+use crate::about::{self, About};
 use crate::style::{self, Icon, KdeColors, icon_button};
 
 const UNITS: [(&str, u64); 4] = [
@@ -30,7 +31,7 @@ const UNITS: [(&str, u64); 4] = [
 const INTAKE: Duration = Duration::from_millis(12);
 
 /// The fields that are not remembered; everything else lives in [`Settings`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Typed {
     name: String,
     text: String,
@@ -38,11 +39,18 @@ struct Typed {
 
 /// The folders named in "Look in", separated by semicolons.
 fn locations(field: &str) -> Vec<PathBuf> {
-    let whole = expand_home(field.trim());
-    // A folder whose own name has a semicolon still works on its own.
-    if whole.is_dir() {
-        return vec![whole];
+    // A folder whose own name has a semicolon still works on its own. Only then
+    // is the disk asked, which can stall: not for the window's thread.
+    if field.contains(';') {
+        let whole = expand_home(field.trim());
+        if whole.is_dir() {
+            return vec![whole];
+        }
     }
+    split_locations(field)
+}
+
+fn split_locations(field: &str) -> Vec<PathBuf> {
     field
         .split(';')
         .map(str::trim)
@@ -51,9 +59,39 @@ fn locations(field: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Why `folder` cannot be searched.
+fn check_folder(folder: &Path) -> Result<(), String> {
+    let at = folder.display();
+    let meta = std::fs::metadata(folder).map_err(|e| folder_error(folder, &e))?;
+    if !meta.is_dir() {
+        return Err(format!("Not a folder: {at}"));
+    }
+    std::fs::read_dir(folder).map_err(|e| folder_error(folder, &e))?;
+    Ok(())
+}
+
+fn folder_error(folder: &Path, error: &std::io::Error) -> String {
+    let at = folder.display();
+    match error.kind() {
+        std::io::ErrorKind::NotFound => format!("No such folder: {at}"),
+        _ => format!("Cannot read {at}: {error}"),
+    }
+}
+
+/// The folder to search for a path given at launch: a file means its folder.
+/// `None` when there is nothing there. Other failures keep the path, so that
+/// Start can say what is wrong with it.
+fn launch_folder(path: &Path) -> Option<PathBuf> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => path.parent().map(PathBuf::from),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(path.to_owned()),
+    }
+}
+
 /// Appends folders to the "Look in" text, skipping those already there.
 fn add_locations(field: &str, more: &[PathBuf]) -> String {
-    let mut all = locations(field);
+    let mut all = split_locations(field);
     let mut text = field.trim().trim_end_matches(';').trim_end().to_owned();
     for folder in more {
         if !all.contains(folder) {
@@ -79,12 +117,7 @@ fn build_query(
             return Err("Choose a folder to look in".into());
         }
         for root in &roots {
-            if !root.is_dir() {
-                return Err(format!("Not a folder: {}", root.display()));
-            }
-            if let Err(e) = std::fs::read_dir(root) {
-                return Err(format!("Cannot read {}: {e}", root.display()));
-            }
+            check_folder(root)?;
         }
     }
     let name = (!typed.name.is_empty())
@@ -342,6 +375,30 @@ impl Run {
     }
 }
 
+/// A search whose folders are being looked at, on a thread of their own since a
+/// share that does not answer would stall the window.
+struct Checking {
+    query: Receiver<Result<Query, String>>,
+    /// What was entered, to remember once the search starts.
+    entered: Entered,
+}
+
+/// The fields that have a history.
+struct Entered {
+    name: String,
+    text: String,
+    /// `None` for a search within results, which says nothing about folders.
+    root: Option<String>,
+}
+
+/// A path given at launch, being looked at.
+struct Launch {
+    folder: Receiver<Option<PathBuf>>,
+    /// The "Look in" text it was shown as, and the one it replaced.
+    shown: String,
+    before: String,
+}
+
 /// What the folder dialog returned, and whether to add it to what is there.
 struct Picked {
     folder: Option<PathBuf>,
@@ -364,6 +421,10 @@ pub struct App {
     kde_colors: Option<KdeColors>,
     applied_theme: Option<ThemeChoice>,
     run: Option<Run>,
+    checking: Option<Checking>,
+    /// Stopped before the search itself began.
+    cancelled: bool,
+    launch: Option<Launch>,
     /// The query of the results on screen, and the one being read for its
     /// hits and lines.
     query: Option<Query>,
@@ -395,25 +456,42 @@ pub struct App {
     found_bytes: u64,
     /// Rows that are there only because they could not be read.
     unreadable: usize,
+    /// The "About" panel, while it is open.
+    about: Option<About>,
+    /// Whether the search syntax panel is open.
+    help: bool,
     tab: Tab,
     message: Option<String>,
 }
 
 impl App {
     pub fn new(_cc: &eframe::CreationContext<'_>, root: Option<PathBuf>) -> Self {
-        let settings_path = Settings::default_path();
+        Self::open(Settings::default_path(), root)
+    }
+
+    fn open(settings_path: Option<PathBuf>, root: Option<PathBuf>) -> Self {
         let mut settings = settings_path
             .as_deref()
             .map(Settings::load)
             .unwrap_or_default();
         settings.unit = settings.unit.min(UNITS.len() - 1);
         complete_columns(&mut settings.columns);
-        if let Some(root) = root {
-            settings.root = root.display().to_string();
-        } else if settings.root.is_empty() {
+        if settings.root.is_empty() {
             let home = std::env::var_os("HOME").map(PathBuf::from);
             settings.root = home.unwrap_or_else(|| "/".into()).display().to_string();
         }
+        // Shown at once, and looked at while the window comes up.
+        let launch = root.map(|path| {
+            let shown = path.display().to_string();
+            let before = std::mem::replace(&mut settings.root, shown.clone());
+            let (tx, folder) = channel();
+            std::thread::spawn(move || tx.send(launch_folder(&path)));
+            Launch {
+                folder,
+                shown,
+                before,
+            }
+        });
         Self {
             typed: Typed::default(),
             settings,
@@ -426,6 +504,9 @@ impl App {
             kde_colors: style::read_kde_colors(),
             applied_theme: None,
             run: None,
+            checking: None,
+            cancelled: false,
+            launch,
             query: None,
             detail: None,
             fields: Vec::new(),
@@ -444,6 +525,8 @@ impl App {
             scope: None,
             found_bytes: 0,
             unreadable: 0,
+            about: None,
+            help: false,
             tab: Tab::default(),
             message: None,
         }
@@ -451,7 +534,7 @@ impl App {
 
     /// Saves, taking the histories from disk first so that several open
     /// windows do not erase each other's entries.
-    fn persist(&mut self, new_search: bool) {
+    fn persist(&mut self, entered: Option<&Entered>) {
         let Some(path) = &self.settings_path else {
             return;
         };
@@ -462,12 +545,11 @@ impl App {
             self.settings.roots = disk.roots;
         }
         let limit = self.settings.history_limit.min(MAX_HISTORY);
-        if new_search {
-            remember(&mut self.settings.names, &self.typed.name, limit);
-            remember(&mut self.settings.texts, &self.typed.text, limit);
-            // A search within results says nothing about the folder field.
-            if self.scope.is_none() {
-                remember(&mut self.settings.roots, &self.settings.root, limit);
+        if let Some(entered) = entered {
+            remember(&mut self.settings.names, &entered.name, limit);
+            remember(&mut self.settings.texts, &entered.text, limit);
+            if let Some(root) = &entered.root {
+                remember(&mut self.settings.roots, root, limit);
             }
         } else {
             self.settings.names.truncate(limit);
@@ -484,12 +566,12 @@ impl App {
             return;
         }
         let (tx, rx) = channel();
-        let current = locations(&self.settings.root).into_iter().next();
+        let root = self.settings.root.clone();
         let ctx = ctx.clone();
         // On its own thread so the window keeps repainting behind the dialog.
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new();
-            if let Some(current) = current {
+            if let Some(current) = locations(&root).into_iter().next() {
                 dialog = dialog.set_directory(current);
             }
             let folder = dialog.pick_folder();
@@ -500,23 +582,52 @@ impl App {
     }
 
     fn running(&self) -> bool {
-        self.run.as_ref().is_some_and(|r| !r.done)
+        self.checking.is_some() || self.run.as_ref().is_some_and(|r| !r.done)
     }
 
     fn start(&mut self) {
-        let scope = self.scope.as_ref().map(|(selection, _)| selection);
-        match build_query(&self.typed, &self.settings, scope) {
+        // Whatever comes of this one, the last search's results are not its own.
+        self.run = None;
+        self.query = None;
+        self.detail = None;
+        self.rows.clear();
+        self.kinds.clear();
+        self.order.clear();
+        self.selection.clear();
+        self.focus = None;
+        self.anchor = None;
+        self.found_bytes = 0;
+        self.unreadable = 0;
+        self.message = None;
+        self.cancelled = false;
+        let scope = self.scope.as_ref().map(|(selection, _)| selection.clone());
+        let entered = Entered {
+            name: self.typed.name.clone(),
+            text: self.typed.text.clone(),
+            root: scope.is_none().then(|| self.settings.root.clone()),
+        };
+        let (typed, settings) = (self.typed.clone(), self.settings.clone());
+        let (tx, query) = channel();
+        std::thread::spawn(move || {
+            // Nobody is listening if Stop was pressed meanwhile.
+            let _ = tx.send(build_query(&typed, &settings, scope.as_ref()));
+        });
+        self.checking = Some(Checking { query, entered });
+    }
+
+    /// Starts the search once its folders have been looked at.
+    fn checked(&mut self) {
+        let Some(checking) = &self.checking else {
+            return;
+        };
+        let Ok(query) = checking.query.try_recv() else {
+            return;
+        };
+        let Some(Checking { entered, .. }) = self.checking.take() else {
+            return;
+        };
+        match query {
             Ok(query) => {
-                self.rows.clear();
-                self.kinds.clear();
-                self.order.clear();
-                self.selection.clear();
-                self.focus = None;
-                self.anchor = None;
-                self.found_bytes = 0;
-                self.unreadable = 0;
-                self.message = None;
-                self.detail = None;
                 self.query = Some(query.clone());
                 self.run = Some(Run {
                     handle: search::spawn(query),
@@ -525,12 +636,26 @@ impl App {
                     elapsed: Duration::ZERO,
                     done: false,
                 });
-                self.persist(true);
+                self.persist(Some(&entered));
             }
             Err(e) => {
                 self.message = Some(e);
                 self.tab = Tab::Summary;
             }
+        }
+    }
+
+    /// Puts the folder for the launch argument in "Look in", unless that has
+    /// been typed over in the meantime.
+    fn launched(&mut self) {
+        let Some(launch) = &self.launch else { return };
+        let Ok(folder) = launch.folder.try_recv() else {
+            return;
+        };
+        if let Some(launch) = self.launch.take()
+            && self.settings.root == launch.shown
+        {
+            self.settings.root = folder.map_or(launch.before, |f| f.display().to_string());
         }
     }
 
@@ -543,25 +668,32 @@ impl App {
         }
     }
 
+    /// Ends the search as far as the window goes. Threads stuck in a read that
+    /// does not answer are left to finish on their own.
     fn stop(&mut self) {
-        if let Some(run) = &mut self.run {
+        if self.checking.take().is_some() {
+            self.cancelled = true;
+        }
+        if let Some(run) = &mut self.run
+            && !run.done
+        {
             run.elapsed = run.elapsed();
             run.paused = false;
-            run.since = Instant::now();
+            run.done = true;
             run.handle.shared.stop();
+            // What had been found by now is kept.
+            self.intake(None);
         }
     }
 
-    fn receive(&mut self, ctx: &egui::Context) {
-        let Some(run) = &mut self.run else { return };
-        if run.done {
-            return;
-        }
-        // Read before draining, so nothing sent before the finish is missed.
-        let finished = run.handle.shared.is_finished();
+    /// Takes results from the search, for at most `limit`. False if some are
+    /// left, and how many were taken.
+    fn intake(&mut self, limit: Option<Duration>) -> (bool, usize) {
+        let Some(run) = &self.run else {
+            return (true, 0);
+        };
         let started = Instant::now();
         let mut taken = 0;
-        let mut drained = true;
         for found in run.handle.results.try_iter() {
             if found.error.is_some() {
                 self.unreadable += 1;
@@ -578,11 +710,27 @@ impl App {
             self.rows.push(row);
             self.sort_dirty = true;
             taken += 1;
-            if taken % 256 == 0 && started.elapsed() >= INTAKE {
-                drained = false;
-                break;
+            if taken % 256 == 0 && limit.is_some_and(|limit| started.elapsed() >= limit) {
+                return (false, taken);
             }
         }
+        (true, taken)
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        self.launched();
+        self.checked();
+        if self.launch.is_some() || self.checking.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
+        let Some(run) = &self.run else { return };
+        if run.done {
+            return;
+        }
+        // Read before draining, so nothing sent before the finish is missed.
+        let finished = run.handle.shared.is_finished();
+        let (drained, taken) = self.intake(Some(INTAKE));
+        let Some(run) = &mut self.run else { return };
         if finished && drained {
             run.elapsed = run.elapsed();
             run.done = true;
@@ -692,6 +840,11 @@ impl App {
             }
         };
         let (mut pause, mut stop, mut browse) = (false, false, false);
+        let mut about = false;
+        // Help and "About" go above the settings button, level with Start and Pause.
+        let mut help = false;
+        let mut settings_at = egui::Rect::NOTHING;
+        let (mut start_at, mut pause_at) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let focus_name = std::mem::take(&mut self.first_frame);
         let active = self.advanced_count();
         let fields = &mut self.fields;
@@ -818,7 +971,9 @@ impl App {
                     });
                     let open = settings.advanced_open;
                     let name = "Advanced search";
-                    if icon_button(ui, Icon::Sliders, open, name).clicked() {
+                    let sliders = icon_button(ui, Icon::Sliders, open, name);
+                    settings_at = sliders.rect;
+                    if sliders.clicked() {
                         settings.advanced_open = !open;
                     }
                     if active > 0 {
@@ -841,20 +996,31 @@ impl App {
                 let size = egui::vec2(buttons_width, style::tool_size(ui));
                 let button = |ui: &mut egui::Ui, enabled: bool, label: &str| {
                     ui.add_enabled(enabled, egui::Button::new(label).min_size(size))
-                        .clicked()
                 };
                 let accent = ui.visuals().selection.bg_fill;
                 let on_accent = ui.visuals().selection.stroke.color;
                 let primary = egui::Button::new(RichText::new("Start").color(on_accent).strong())
                     .fill(accent)
                     .min_size(size);
-                if ui.add_enabled(!running, primary).clicked() {
+                let response = ui.add_enabled(!running, primary);
+                start_at = response.rect;
+                if response.clicked() {
                     start.set(true);
                 }
-                pause = button(ui, running, if paused { "Resume" } else { "Pause" });
-                stop = button(ui, running, "Stop");
+                let response = button(ui, running, if paused { "Resume" } else { "Pause" });
+                pause_at = response.rect;
+                pause = response.clicked();
+                stop = button(ui, running, "Stop").clicked();
             });
         });
+        let mut above = |level: egui::Rect, icon: Icon, name: &str| {
+            let center = egui::pos2(settings_at.center().x, level.center().y);
+            let place = egui::Rect::from_center_size(center, settings_at.size());
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place));
+            icon_button(&mut over, icon, false, name).clicked()
+        };
+        help |= above(start_at, Icon::Help, "Search syntax");
+        about |= above(pause_at, Icon::Info, "About Ransack");
         if (used - reserved).abs() > 0.5 {
             self.controls_width = used;
             ui.ctx().request_repaint();
@@ -875,6 +1041,10 @@ impl App {
         section.store(ui.ctx());
         ui.add_space(6.0);
 
+        if about {
+            self.about = Some(About::default());
+        }
+        self.help |= help;
         if browse {
             let add = ui.input(|i| i.modifiers.command);
             self.pick_folder(ui.ctx(), add);
@@ -929,7 +1099,13 @@ impl App {
         ui.label(RichText::new("Search Statistics").strong().underline());
         ui.add_space(12.0);
         let (mut checked, mut checked_bytes, mut errors) = (0, 0, 0);
-        let mut status = "Not started".to_owned();
+        let mut status = if self.checking.is_some() {
+            "Checking folders...".to_owned()
+        } else if self.cancelled {
+            "Stopped".to_owned()
+        } else {
+            "Not started".to_owned()
+        };
         if let Some(run) = &self.run {
             let shared = &run.handle.shared;
             checked = shared.checked.load(Ordering::Relaxed);
@@ -1068,7 +1244,13 @@ impl App {
                         }
                     }
                     job.append(&line.text[at..], 0.0, plain.clone());
-                    ui.add(egui::Label::new(job).extend());
+                    ui.add(egui::Label::new(job).extend().sense(egui::Sense::click()))
+                        .context_menu(|ui| {
+                            if ui.button("Copy to clipboard").clicked() {
+                                ui.ctx().copy_text(line.text.clone());
+                                ui.close();
+                            }
+                        });
                 }
             },
         );
@@ -1321,7 +1503,7 @@ impl App {
             move_column(&mut self.settings.columns, dragged, target);
             self.reset_table = true;
             // Saved at once, in case the window never closes cleanly.
-            self.persist(false);
+            self.persist(None);
             ui.ctx().request_repaint();
         }
         if let Some(by) = sort_clicked {
@@ -1502,15 +1684,21 @@ fn open(path: &Path) -> Result<(), String> {
 
 fn match_case(ui: &mut egui::Ui, ignore_case: &mut bool) {
     // Lit means upper and lower case are treated the same.
+    let side = style::tool_size(ui);
     let button = egui::Button::new("Aa")
-        .min_size(egui::Vec2::splat(style::tool_size(ui)))
+        .min_size(egui::Vec2::splat(side))
         .selected(*ignore_case);
     let tooltip = if *ignore_case {
         "Case-insensitive: on"
     } else {
         "Case-insensitive: off"
     };
-    if ui.add(button).on_hover_text(tooltip).clicked() {
+    // The usual padding would make it wider than the other square buttons.
+    let response = ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 0.0;
+        ui.add(button)
+    });
+    if response.inner.on_hover_text(tooltip).clicked() {
         *ignore_case = !*ignore_case;
     }
 }
@@ -1852,6 +2040,17 @@ impl eframe::App for App {
                 ui.take_available_space();
             });
         egui::CentralPanel::default().show(ui, |ui| self.table(ui));
+        if let Some(about) = &mut self.about {
+            // Tab is for the fields, which are out of reach behind the panel.
+            self.tab_step = None;
+            if !about.show(ui.ctx()) {
+                self.about = None;
+            }
+        }
+        if self.help {
+            self.tab_step = None;
+            self.help = about::syntax_help(ui.ctx());
+        }
         if let Some(step) = self.tab_step.take() {
             let focused = ui.ctx().memory(|m| m.focused());
             if let Some(id) = next_field(&self.fields, focused, step) {
@@ -1862,13 +2061,110 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.persist(false);
+        self.persist(None);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app that saves nothing, looking in `root`.
+    fn app(root: &Path) -> App {
+        let mut app = App::open(None, None);
+        app.settings = Settings::default();
+        app.settings.root = root.display().to_string();
+        app
+    }
+
+    /// Lets the app take in what its threads send, until `done`.
+    fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
+        let ctx = egui::Context::default();
+        let started = Instant::now();
+        while !done(app) {
+            assert!(started.elapsed() < Duration::from_secs(10), "timed out");
+            app.receive(&ctx);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_rejected_search_clears_the_last_results() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let mut app = app(dir.path());
+        app.start();
+        wait(&mut app, |app| !app.running());
+        assert_eq!(app.rows.len(), 1);
+
+        app.settings.text_syntax = Syntax::Regex;
+        app.typed.text = "(".into();
+        app.start();
+        wait(&mut app, |app| !app.running());
+        assert!(app.rows.is_empty() && app.order.is_empty());
+        assert!(app.run.is_none(), "would show as finished");
+        assert!(app.message.is_some());
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_a_stuck_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        // A search whose threads never report back.
+        let (tx, results) = std::sync::mpsc::sync_channel(1);
+        let handle = Handle {
+            results,
+            shared: Arc::default(),
+        };
+        app.run = Some(Run {
+            handle,
+            paused: false,
+            since: Instant::now(),
+            elapsed: Duration::ZERO,
+            done: false,
+        });
+        assert!(app.running());
+        app.stop();
+        assert!(!app.running());
+        app.start();
+        wait(&mut app, |app| !app.running());
+        assert!(app.run.is_some());
+        drop(tx);
+    }
+
+    #[test]
+    fn start_leaves_the_folders_to_another_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.start();
+        assert!(app.running() && app.run.is_none());
+        app.stop();
+        assert!(!app.running() && app.cancelled);
+    }
+
+    #[test]
+    fn a_launch_path_is_looked_at_after_the_window_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, "").unwrap();
+        let mut app = App::open(None, Some(file.clone()));
+        assert_eq!(app.settings.root, file.display().to_string());
+        wait(&mut app, |app| app.launch.is_none());
+        assert_eq!(app.settings.root, dir.path().display().to_string());
+        assert_eq!(launch_folder(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    fn a_folder_that_fails_says_why() {
+        let dead = std::io::Error::from_raw_os_error(107);
+        let message = folder_error(Path::new("/mnt/share"), &dead);
+        assert!(message.contains("Transport endpoint"), "{message}");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), "").unwrap();
+        let check = |name: &str| check_folder(&dir.path().join(name)).unwrap_err();
+        assert!(check("f").starts_with("Not a folder"));
+        assert!(check("missing").starts_with("No such folder"));
+    }
 
     #[test]
     fn tab_goes_round_the_fields() {

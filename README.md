@@ -38,7 +38,7 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 - Columns for name, location, size, hits, type, modified, created and last access.
 - Sort by any column, drag columns to reorder them, and resize them.
 - Filter the list by one or more file types.
-- A **Hits** panel with the matching lines, highlighted.
+- A **Hits** panel with the matching lines, highlighted. Right-click a line to copy it.
 - Files inside archives are listed in blue.
 - Unreadable files and folders are listed in red, with the reason.
 - Select several files (Ctrl+click, Shift+click, Ctrl+A), open them, explore their folder or
@@ -128,6 +128,8 @@ The arrows beside the fields list your recent entries.
 | Folder | Choose a folder. Ctrl+click adds another one |
 | Two folders | Lit: subfolders are searched too |
 | Sliders | Show or hide the advanced search options |
+| **?** | What can be typed in each kind of search |
+| **i** | Version, license and third-party notices |
 
 Several folders in **Look in** are separated by `;`.
 

@@ -195,6 +195,10 @@ pub enum Icon {
     Sliders,
     /// A cross, to drop something.
     Close,
+    /// An "i" in a circle.
+    Info,
+    /// A question mark in a circle.
+    Help,
 }
 
 /// The side of every square button: as tall as a text button.
@@ -250,6 +254,18 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool, name: &str) ->
                 at(-0.06, 1.0),
             ];
             painter.add(egui::Shape::closed_line(front, stroke));
+        }
+        Icon::Info => {
+            let center = rect.center();
+            painter.circle_stroke(center, rect.width() * 0.62, stroke);
+            painter.circle_filled(at(0.5, 0.18), 1.3, color);
+            painter.line_segment([at(0.5, 0.42), at(0.5, 0.86)], Stroke::new(1.8, color));
+        }
+        Icon::Help => {
+            let center = rect.center();
+            painter.circle_stroke(center, rect.width() * 0.62, stroke);
+            let font = egui::FontId::proportional(rect.height() * 0.95);
+            painter.text(center, egui::Align2::CENTER_CENTER, "?", font, color);
         }
         Icon::Close => {
             painter.line_segment([at(0.1, 0.1), at(0.9, 0.9)], stroke);

@@ -260,6 +260,10 @@ impl Shared {
     }
 
     fn error(&self, context: impl std::fmt::Display, error: impl std::fmt::Display) {
+        // A read that fails after Stop is no part of what is on screen.
+        if self.is_stopped() {
+            return;
+        }
         self.errors.fetch_add(1, Ordering::Relaxed);
         let mut log = self.error_log.lock().unwrap();
         if log.len() < MAX_ERRORS_KEPT {
@@ -312,10 +316,8 @@ pub fn details(query: &Query, found: &Found) -> Handle {
         ..Query::default()
     };
     let resume = found.partial.filter(|from| from.offset > 0);
-    let unchanged = std::fs::metadata(&found.path)
-        .is_ok_and(|m| m.len() == found.size && m.modified().ok() == found.modified);
     match resume {
-        Some(from) if found.member.is_none() && unchanged => resume_file(only, found, from),
+        Some(from) if found.member.is_none() => resume_file(only, found, from),
         _ => spawn(only),
     }
 }
@@ -327,6 +329,15 @@ fn resume_file(query: Query, found: &Found, from: Resume) -> Handle {
     let worker = Arc::clone(&shared);
     let found = found.clone();
     std::thread::spawn(move || {
+        // Looked at here, as it can stall. A changed file is read afresh.
+        let unchanged = std::fs::metadata(&found.path)
+            .is_ok_and(|m| m.len() == found.size && m.modified().ok() == found.modified);
+        if !unchanged {
+            run(&query, &worker, &tx);
+            drop(tx);
+            worker.finished.store(true, Ordering::Release);
+            return;
+        }
         let ctx = Run {
             query: &query,
             shared: &worker,
