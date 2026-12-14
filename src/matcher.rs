@@ -1,45 +1,367 @@
-//! Turns what the user typed into a regular expression.
+//! Turns what the user typed into regular expressions joined by boolean logic.
 
+use regex::bytes::Regex as ByteRegex;
 use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug)]
-pub struct Matcher(pub(crate) Regex);
+/// Longest boolean expression accepted, which also bounds parser recursion.
+const MAX_TOKENS: usize = 256;
 
-impl Matcher {
-    /// File name pattern. A plain string matches as a substring. If it has `*`
-    /// or `?` it must match the whole name. With `is_regex` it is used as is.
-    pub fn name(pattern: &str, ignore_case: bool, is_regex: bool) -> Result<Self, regex::Error> {
-        let source = if is_regex {
-            pattern.to_owned()
-        } else if pattern.contains(['*', '?']) {
-            let body = regex::escape(pattern)
-                .replace(r"\*", ".*")
-                .replace(r"\?", ".");
-            format!("^{body}$")
-        } else {
-            regex::escape(pattern)
-        };
-        Self::build(&source, ignore_case)
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Syntax {
+    /// Literal text. File names also understand `*` and `?`.
+    #[default]
+    Plain,
+    Regex,
+    /// `AND`, `OR`, `NOT`, parentheses and "quoted phrases".
+    Boolean,
+    /// Raw bytes written as `x1BFFDB`. Contents only.
+    Hex,
+}
 
-    /// Content pattern: a literal string unless `is_regex`. Applied line by line.
-    pub fn content(pattern: &str, ignore_case: bool, is_regex: bool) -> Result<Self, regex::Error> {
-        if is_regex {
-            Self::build(pattern, ignore_case)
-        } else {
-            Self::build(&regex::escape(pattern), ignore_case)
+#[derive(Clone, Debug, PartialEq)]
+enum Expr {
+    Term(usize),
+    Not(Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+}
+
+impl Expr {
+    fn eval(&self, found: &dyn Fn(usize) -> bool) -> bool {
+        match self {
+            Expr::Term(i) => found(*i),
+            Expr::Not(e) => !e.eval(found),
+            Expr::And(a, b) => a.eval(found) && b.eval(found),
+            Expr::Or(a, b) => a.eval(found) || b.eval(found),
         }
     }
 
-    fn build(source: &str, ignore_case: bool) -> Result<Self, regex::Error> {
-        RegexBuilder::new(source)
-            .case_insensitive(ignore_case)
-            .build()
-            .map(Self)
+    /// Marks the terms that are wanted, as opposed to excluded.
+    fn mark_wanted(&self, negated: bool, wanted: &mut [bool]) {
+        match self {
+            Expr::Term(i) => wanted[*i] |= !negated,
+            Expr::Not(e) => e.mark_wanted(!negated, wanted),
+            Expr::And(a, b) | Expr::Or(a, b) => {
+                a.mark_wanted(negated, wanted);
+                b.mark_wanted(negated, wanted);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Matcher {
+    pub(crate) terms: Vec<Regex>,
+    /// Set for a byte search, which then ignores `terms`, with its length.
+    pub(crate) bytes: Option<(ByteRegex, usize)>,
+    /// Every term is plain text, so none can match across a line break.
+    pub(crate) literal: bool,
+    /// Finds wherever a term could be stored in binary data. `None` when that
+    /// cannot be told from the bytes, so that everything has to be decoded.
+    pub(crate) raw: Option<ByteRegex>,
+    /// Finds the next line worth decoding.
+    pub(crate) lines: Option<ByteRegex>,
+    boolean: bool,
+    /// Per term: whether its matches should be counted and highlighted.
+    pub(crate) wanted: Vec<bool>,
+    expr: Expr,
+}
+
+impl Matcher {
+    /// File name pattern. A plain string matches as a substring; with `*` or `?`
+    /// it must match the whole name. The same applies to each boolean term.
+    pub fn name(pattern: &str, ignore_case: bool, syntax: Syntax) -> Result<Self, String> {
+        Self::new(pattern, ignore_case, syntax, |term| {
+            if term.contains(['*', '?']) {
+                let body = regex::escape(term).replace(r"\*", ".*").replace(r"\?", ".");
+                format!("^{body}$")
+            } else {
+                regex::escape(term)
+            }
+        })
+    }
+
+    /// Content pattern. Terms are found line by line; a boolean expression is
+    /// judged over the whole file.
+    pub fn content(pattern: &str, ignore_case: bool, syntax: Syntax) -> Result<Self, String> {
+        if syntax == Syntax::Hex {
+            return Self::hex(pattern);
+        }
+        let mut matcher = Self::new(pattern, ignore_case, syntax, regex::escape)?;
+        matcher.lines = match syntax {
+            Syntax::Plain => line_filter(&[pattern.to_owned()], ignore_case),
+            Syntax::Boolean => line_filter(&boolean_terms(pattern)?, ignore_case),
+            _ => None,
+        };
+        matcher.raw = match syntax {
+            Syntax::Plain => raw_filter(&[pattern.to_owned()], ignore_case),
+            Syntax::Boolean => raw_filter(&boolean_terms(pattern)?, ignore_case),
+            _ => None,
+        };
+        Ok(matcher)
+    }
+
+    fn hex(pattern: &str) -> Result<Self, String> {
+        const HELP: &str =
+            "a hex search is x followed by byte pairs with no spaces, for example x1BFFDB";
+        let digits = pattern.strip_prefix(['x', 'X']).ok_or(HELP)?;
+        let valid = !digits.is_empty()
+            && digits.len().is_multiple_of(2)
+            && digits.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid {
+            return Err(HELP.into());
+        }
+        let mut source = String::from("(?-u)");
+        for pair in digits.as_bytes().chunks(2) {
+            source.push_str("\\x");
+            source.extend(pair.iter().map(|&b| char::from(b)));
+        }
+        let regex = ByteRegex::new(&source).map_err(|e| e.to_string())?;
+        Ok(Self {
+            terms: Vec::new(),
+            bytes: Some((regex, digits.len() / 2)),
+            literal: false,
+            raw: None,
+            lines: None,
+            boolean: false,
+            wanted: Vec::new(),
+            expr: Expr::Term(0),
+        })
+    }
+
+    fn new(
+        pattern: &str,
+        ignore_case: bool,
+        syntax: Syntax,
+        literal: impl Fn(&str) -> String,
+    ) -> Result<Self, String> {
+        let (sources, expr) = match syntax {
+            Syntax::Regex => (vec![pattern.to_owned()], Expr::Term(0)),
+            Syntax::Plain => (vec![literal(pattern)], Expr::Term(0)),
+            Syntax::Hex => return Err("hex searches apply to file contents only".into()),
+            Syntax::Boolean => {
+                let mut parser = Parser {
+                    tokens: lex(pattern)?,
+                    at: 0,
+                    terms: Vec::new(),
+                };
+                let expr = parser.or()?;
+                if parser.at < parser.tokens.len() {
+                    return Err("unexpected \")\"".into());
+                }
+                (parser.terms.iter().map(|t| literal(t)).collect(), expr)
+            }
+        };
+        let terms = sources
+            .iter()
+            .map(|source| {
+                RegexBuilder::new(source)
+                    .case_insensitive(ignore_case)
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut wanted = vec![false; terms.len()];
+        expr.mark_wanted(false, &mut wanted);
+        Ok(Self {
+            terms,
+            bytes: None,
+            literal: syntax != Syntax::Regex,
+            raw: None,
+            lines: None,
+            boolean: syntax == Syntax::Boolean,
+            wanted,
+            expr,
+        })
+    }
+
+    /// Whether a scan may end at the first match. A boolean search needs the
+    /// rest of the file.
+    pub(crate) fn stops_early(&self) -> bool {
+        !self.boolean
+    }
+
+    /// Whether this searches for raw bytes.
+    pub(crate) fn is_bytes(&self) -> bool {
+        self.bytes.is_some()
+    }
+
+    /// Whether the expression holds, given which terms were found.
+    pub(crate) fn satisfied(&self, found: &[bool]) -> bool {
+        self.expr.eval(&|i| found[i])
     }
 
     pub fn is_match(&self, text: &str) -> bool {
-        self.0.is_match(text)
+        self.expr.eval(&|i| self.terms[i].is_match(text))
+    }
+}
+
+fn boolean_terms(pattern: &str) -> Result<Vec<String>, String> {
+    let mut parser = Parser {
+        tokens: lex(pattern)?,
+        at: 0,
+        terms: Vec::new(),
+    };
+    parser.or()?;
+    Ok(parser.terms)
+}
+
+/// One expression that finds any of the terms in text that has not been
+/// decoded. Only for ASCII terms, which read the same in UTF-8 and Latin-1.
+fn line_filter(terms: &[String], ignore_case: bool) -> Option<ByteRegex> {
+    if !terms.iter().all(|term| term.is_ascii()) {
+        return None;
+    }
+    let forms: Vec<String> = terms.iter().map(|term| regex::escape(term)).collect();
+    regex::bytes::RegexBuilder::new(&forms.join("|"))
+        .case_insensitive(ignore_case)
+        .build()
+        .ok()
+}
+
+/// One expression for every way the terms can appear among the bytes of a
+/// binary: UTF-8, Latin-1 and UTF-16LE.
+fn raw_filter(terms: &[String], ignore_case: bool) -> Option<ByteRegex> {
+    let fold = if ignore_case { "i" } else { "-i" };
+    let bytes = |data: &[u8]| -> String { data.iter().map(|b| format!("\\x{b:02X}")).collect() };
+    let mut forms = Vec::new();
+    for term in terms {
+        // Only ASCII folds case the same way in every encoding.
+        if ignore_case && !term.is_ascii() {
+            return None;
+        }
+        forms.push(format!("(?{fold}:{})", regex::escape(term)));
+        if term.is_ascii() {
+            let wide: String = term
+                .chars()
+                .map(|c| format!("{}\\x00", regex::escape(&c.to_string())))
+                .collect();
+            let flags = if ignore_case { "i-u" } else { "-iu" };
+            forms.push(format!("(?{flags}:{wide})"));
+        } else {
+            let (latin, _, unmappable) = encoding_rs::WINDOWS_1252.encode(term);
+            if !unmappable {
+                forms.push(format!("(?-u:{})", bytes(&latin)));
+            }
+        }
+    }
+    ByteRegex::new(&forms.join("|")).ok()
+}
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Open,
+    Close,
+    And,
+    Or,
+    Not,
+    Term(String),
+}
+
+fn lex(text: &str) -> Result<Vec<Token>, String> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let token = match c {
+            c if c.is_whitespace() => continue,
+            '(' => Token::Open,
+            ')' => Token::Close,
+            '"' => {
+                let mut phrase = String::new();
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some(c) => phrase.push(c),
+                        None => return Err("missing closing quote".into()),
+                    }
+                }
+                Token::Term(phrase)
+            }
+            c => {
+                let mut word = String::from(c);
+                while let Some(&c) = chars.peek() {
+                    if c.is_whitespace() || matches!(c, '(' | ')' | '"') {
+                        break;
+                    }
+                    word.push(c);
+                    chars.next();
+                }
+                // Operators are upper case so that "and" can be searched for.
+                match word.as_str() {
+                    "AND" => Token::And,
+                    "OR" => Token::Or,
+                    "NOT" => Token::Not,
+                    _ => Token::Term(word),
+                }
+            }
+        };
+        tokens.push(token);
+        if tokens.len() > MAX_TOKENS {
+            return Err("expression is too long".into());
+        }
+    }
+    Ok(tokens)
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+    terms: Vec<String>,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+
+    fn take(&mut self, token: &Token) -> bool {
+        let found = self.peek() == Some(token);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn or(&mut self) -> Result<Expr, String> {
+        let mut left = self.and()?;
+        while self.take(&Token::Or) {
+            left = Expr::Or(Box::new(left), Box::new(self.and()?));
+        }
+        Ok(left)
+    }
+
+    fn and(&mut self) -> Result<Expr, String> {
+        let mut left = self.unary()?;
+        loop {
+            // Terms side by side mean AND.
+            let explicit = self.take(&Token::And);
+            let implicit = matches!(self.peek(), Some(Token::Term(_) | Token::Not | Token::Open));
+            if !explicit && !implicit {
+                return Ok(left);
+            }
+            left = Expr::And(Box::new(left), Box::new(self.unary()?));
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr, String> {
+        if self.take(&Token::Not) {
+            return Ok(Expr::Not(Box::new(self.unary()?)));
+        }
+        if self.take(&Token::Open) {
+            let inner = self.or()?;
+            return if self.take(&Token::Close) {
+                Ok(inner)
+            } else {
+                Err("missing \")\"".into())
+            };
+        }
+        match self.tokens.get(self.at) {
+            Some(Token::Term(term)) if !term.is_empty() => {
+                self.terms.push(term.clone());
+                self.at += 1;
+                Ok(Expr::Term(self.terms.len() - 1))
+            }
+            _ => Err("a word is missing".into()),
+        }
     }
 }
 
@@ -47,40 +369,67 @@ impl Matcher {
 mod tests {
     use super::*;
 
+    fn name(pattern: &str) -> Matcher {
+        Matcher::name(pattern, true, Syntax::Plain).unwrap()
+    }
+
+    fn boolean(pattern: &str) -> Matcher {
+        Matcher::name(pattern, true, Syntax::Boolean).unwrap()
+    }
+
     #[test]
     fn plain_is_substring_and_literal() {
-        let m = Matcher::name("a.c", false, false).unwrap();
-        assert!(m.is_match("xxa.cyy"));
-        assert!(!m.is_match("abc"));
+        assert!(name("a.c").is_match("xxa.cyy"));
+        assert!(!name("a.c").is_match("abc"));
     }
 
     #[test]
     fn wildcards_match_whole_name() {
-        let m = Matcher::name("*.rs", false, false).unwrap();
-        assert!(m.is_match("main.rs"));
-        assert!(!m.is_match("main.rs.bak"));
-        let m = Matcher::name("a?c*", true, false).unwrap();
-        assert!(m.is_match("ABCdef"));
-        assert!(!m.is_match("xabc"));
+        assert!(name("*.rs").is_match("main.rs"));
+        assert!(!name("*.rs").is_match("main.rs.bak"));
+        assert!(name("a?c*").is_match("ABCdef"));
+        assert!(!name("a?c*").is_match("xabc"));
     }
 
     #[test]
     fn case_flag() {
-        assert!(
-            !Matcher::content("Año", false, false)
-                .unwrap()
-                .is_match("AÑO")
-        );
-        assert!(
-            Matcher::content("Año", true, false)
-                .unwrap()
-                .is_match("AÑO")
-        );
+        let strict = Matcher::content("Año", false, Syntax::Plain).unwrap();
+        assert!(!strict.is_match("AÑO"));
+        let loose = Matcher::content("Año", true, Syntax::Plain).unwrap();
+        assert!(loose.is_match("AÑO"));
     }
 
     #[test]
-    fn invalid_regex_is_an_error() {
-        assert!(Matcher::content("(", false, true).is_err());
-        assert!(Matcher::content("(", false, false).is_ok());
+    fn boolean_precedence_and_grouping() {
+        let m = boolean("a OR b AND NOT c");
+        assert!(m.is_match("a c"));
+        assert!(m.is_match("b"));
+        assert!(!m.is_match("b c"));
+        let m = boolean("(a OR b) c");
+        assert!(m.is_match("ac"));
+        assert!(!m.is_match("a"));
+        assert!(boolean("\"and or\" NOT zzz").is_match("sand order"));
+        assert!(boolean("and").is_match("sand"));
+        assert!(boolean("*.rs OR *.toml").is_match("Cargo.toml"));
+    }
+
+    #[test]
+    fn excluded_terms_are_not_highlighted() {
+        assert_eq!(boolean("a NOT b").wanted, [true, false]);
+        assert_eq!(boolean("NOT (a OR NOT b)").wanted, [false, true]);
+    }
+
+    #[test]
+    fn invalid_input_is_an_error() {
+        assert!(Matcher::content("(", false, Syntax::Regex).is_err());
+        assert!(Matcher::content("(", false, Syntax::Plain).is_ok());
+        for bad in ["", "a AND", "OR a", "(a", "a)", "\"open", "NOT", "\"\""] {
+            assert!(
+                Matcher::content(bad, false, Syntax::Boolean).is_err(),
+                "{bad:?}"
+            );
+        }
+        let deep = "(".repeat(100_000);
+        assert!(Matcher::content(&deep, false, Syntax::Boolean).is_err());
     }
 }

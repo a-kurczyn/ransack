@@ -1,13 +1,23 @@
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, Key, Panel, RichText, TextEdit, TextFormat, text::LayoutJob};
 use egui_extras::{Column, DatePickerButton, TableBuilder};
 use jiff::civil::Date;
-use ransack::matcher::Matcher;
-use ransack::search::{self, Found, Handle, MAX_RESULTS, Query};
+use ransack::matcher::{Matcher, Syntax};
+use ransack::ownership::{PermissionMatch, Permissions, group_id, parse_mode, user_id};
+use ransack::search::{self, DateRange, Found, Handle, Query, Selection};
+use ransack::settings::{
+    DateFilter, ListColumn, MAX_HISTORY, Settings, ThemeChoice, complete_columns, move_column,
+    remember,
+};
+
+use crate::style::{self, Icon, KdeColors, icon_button};
 
 const UNITS: [(&str, u64); 4] = [
     ("bytes", 1),
@@ -15,83 +25,178 @@ const UNITS: [(&str, u64); 4] = [
     ("MB", 1 << 20),
     ("GB", 1 << 30),
 ];
-/// Results taken from the worker per frame, so the window stays responsive.
-const PER_FRAME: usize = 4000;
+/// Time spent per frame taking results from the worker, so that the window
+/// stays responsive without holding the search back.
+const INTAKE: Duration = Duration::from_millis(12);
 
+/// The fields that are not remembered; everything else lives in [`Settings`].
 #[derive(Default)]
-struct Form {
+struct Typed {
     name: String,
-    name_ignore_case: bool,
-    name_regex: bool,
     text: String,
-    text_ignore_case: bool,
-    text_regex: bool,
-    root: String,
-    subfolders: bool,
-    archives: bool,
-    unit: usize,
-    min: String,
-    max: String,
-    after_on: bool,
-    after: Date,
-    before_on: bool,
-    before: Date,
 }
 
-impl Form {
-    fn query(&self) -> Result<Query, String> {
-        let root = expand_home(self.root.trim());
-        if !root.is_dir() {
-            return Err(format!("Not a folder: {}", root.display()));
-        }
-        if let Err(e) = std::fs::read_dir(&root) {
-            return Err(format!("Cannot read {}: {e}", root.display()));
-        }
-        let name = (!self.name.is_empty())
-            .then(|| Matcher::name(&self.name, self.name_ignore_case, self.name_regex))
-            .transpose()
-            .map_err(|e| format!("File name: {e}"))?;
-        let content = (!self.text.is_empty())
-            .then(|| Matcher::content(&self.text, self.text_ignore_case, self.text_regex))
-            .transpose()
-            .map_err(|e| format!("Containing text: {e}"))?;
-        let size = |field: &str, label: &str| -> Result<Option<u64>, String> {
-            let field = field.trim();
-            if field.is_empty() {
-                return Ok(None);
-            }
-            match field.parse::<f64>() {
-                Ok(n) if n >= 0.0 && n.is_finite() => {
-                    Ok(Some((n * UNITS[self.unit].1 as f64) as u64))
-                }
-                _ => Err(format!("{label} size is not a number: {field}")),
-            }
-        };
-        let (min_size, max_size) = (size(&self.min, "Minimum")?, size(&self.max, "Maximum")?);
-        if min_size.zip(max_size).is_some_and(|(a, b)| a > b) {
-            return Err("Minimum size is larger than maximum size".into());
-        }
-        if self.after_on && self.before_on && self.after > self.before {
-            return Err("The \"After\" date is later than the \"Before\" date".into());
-        }
-        // Both chosen days are included.
-        let modified_from = self.after_on.then(|| midnight(self.after)).flatten();
-        let modified_until = self
-            .before_on
-            .then(|| self.before.tomorrow().ok().and_then(midnight))
-            .flatten();
-        Ok(Query {
-            root,
-            name,
-            content,
-            subfolders: self.subfolders,
-            archives: self.archives,
-            min_size,
-            max_size,
-            modified_from,
-            modified_until,
-        })
+/// The folders named in "Look in", separated by semicolons.
+fn locations(field: &str) -> Vec<PathBuf> {
+    let whole = expand_home(field.trim());
+    // A folder whose own name has a semicolon still works on its own.
+    if whole.is_dir() {
+        return vec![whole];
     }
+    field
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(expand_home)
+        .collect()
+}
+
+/// Appends folders to the "Look in" text, skipping those already there.
+fn add_locations(field: &str, more: &[PathBuf]) -> String {
+    let mut all = locations(field);
+    let mut text = field.trim().trim_end_matches(';').trim_end().to_owned();
+    for folder in more {
+        if !all.contains(folder) {
+            if !text.is_empty() {
+                text.push_str("; ");
+            }
+            text.push_str(&folder.display().to_string());
+            all.push(folder.clone());
+        }
+    }
+    text
+}
+
+fn build_query(
+    typed: &Typed,
+    settings: &Settings,
+    selection: Option<&Arc<Selection>>,
+) -> Result<Query, String> {
+    let mut roots = locations(&settings.root);
+    // A selection replaces the folders, which then do not have to be valid.
+    if selection.is_none() {
+        if roots.is_empty() {
+            return Err("Choose a folder to look in".into());
+        }
+        for root in &roots {
+            if !root.is_dir() {
+                return Err(format!("Not a folder: {}", root.display()));
+            }
+            if let Err(e) = std::fs::read_dir(root) {
+                return Err(format!("Cannot read {}: {e}", root.display()));
+            }
+        }
+    }
+    let name = (!typed.name.is_empty())
+        .then(|| Matcher::name(&typed.name, settings.name_any_case, settings.name_syntax))
+        .transpose()
+        .map_err(|e| format!("File name: {e}"))?;
+    let content = (!typed.text.is_empty())
+        .then(|| Matcher::content(&typed.text, settings.text_any_case, settings.text_syntax))
+        .transpose()
+        .map_err(|e| format!("Containing text: {e}"))?;
+    let size = |field: &str, label: &str| -> Result<Option<u64>, String> {
+        let field = field.trim();
+        if field.is_empty() {
+            return Ok(None);
+        }
+        match field.parse::<f64>() {
+            Ok(n) if n >= 0.0 && n.is_finite() => {
+                let unit = UNITS[settings.unit.min(UNITS.len() - 1)].1;
+                Ok(Some((n * unit as f64) as u64))
+            }
+            _ => Err(format!("{label} size is not a number: {field}")),
+        }
+    };
+    let (min_size, max_size) = (
+        size(&settings.min, "Minimum")?,
+        size(&settings.max, "Maximum")?,
+    );
+    if min_size.zip(max_size).is_some_and(|(a, b)| a > b) {
+        return Err("Minimum size is larger than maximum size".into());
+    }
+    let given = |field: &str| (!field.trim().is_empty()).then(|| field.to_owned());
+    let owner = given(&settings.owner)
+        .map(|text| user_id(&text))
+        .transpose()
+        .map_err(|e| format!("Owner: {e}"))?;
+    let group = given(&settings.group)
+        .map(|text| group_id(&text))
+        .transpose()
+        .map_err(|e| format!("Group: {e}"))?;
+    let permissions = given(&settings.permissions)
+        .map(|text| parse_mode(&text))
+        .transpose()
+        .map_err(|e| format!("Permissions: {e}"))?
+        .map(|bits| Permissions {
+            bits,
+            kind: settings.permission_match,
+        });
+    let root = if roots.is_empty() {
+        PathBuf::new()
+    } else {
+        roots.remove(0)
+    };
+    Ok(Query {
+        root,
+        more_roots: roots,
+        selection: selection.cloned(),
+        name,
+        content,
+        subfolders: settings.subfolders,
+        // The rest is read when a result is clicked.
+        first_only: true,
+        documents: settings.documents,
+        binaries: settings.binaries,
+        archives: settings.archives,
+        unpack_limit: Some(unpack_limit(settings)),
+        min_size,
+        max_size,
+        modified: date_range(&settings.modified, "Modified")?,
+        created: date_range(&settings.created, "Created")?,
+        accessed: date_range(&settings.accessed, "Accessed")?,
+        owner,
+        group,
+        permissions,
+    })
+}
+
+const UNPACK_UNITS: [(&str, u64); 4] = [
+    ("KB", 1 << 10),
+    ("MB", 1 << 20),
+    ("GB", 1 << 30),
+    ("TB", 1 << 40),
+];
+const MAX_UNPACK: u64 = 999_999;
+
+/// The unpack limit in bytes.
+fn unpack_limit(settings: &Settings) -> u64 {
+    let unit = UNPACK_UNITS[settings.unpack_unit.min(UNPACK_UNITS.len() - 1)].1;
+    settings
+        .unpack_limit
+        .clamp(1, MAX_UNPACK)
+        .saturating_mul(unit)
+}
+
+fn today() -> Date {
+    jiff::ZonedDateTime::now().date()
+}
+
+/// Both chosen days are included.
+fn date_range(filter: &DateFilter, label: &str) -> Result<DateRange, String> {
+    let after = filter.after_on.then(|| filter.after.unwrap_or_else(today));
+    let before = filter
+        .before_on
+        .then(|| filter.before.unwrap_or_else(today));
+    if after.zip(before).is_some_and(|(a, b)| a > b) {
+        return Err(format!(
+            "{label}: the \"From\" date is later than the \"To\" date"
+        ));
+    }
+    Ok(DateRange {
+        from: after.and_then(midnight),
+        until: before.and_then(|d| d.tomorrow().ok()).and_then(midnight),
+    })
 }
 
 fn midnight(date: Date) -> Option<SystemTime> {
@@ -114,33 +219,13 @@ fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// Mount points backed by real storage or network shares.
-fn mounts() -> Vec<String> {
-    let table = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    let mut out: Vec<String> = table
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split(' ');
-            let (source, target, kind) = (fields.next()?, fields.next()?, fields.next()?);
-            let real = (source.starts_with('/') && !source.starts_with("/dev/loop"))
-                || source.contains(':')
-                || source.starts_with("//")
-                || matches!(kind, "fuseblk" | "zfs" | "virtiofs");
-            // The kernel writes spaces in paths as \040.
-            real.then(|| target.replace("\\040", " ").replace("\\011", "\t"))
-        })
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
 struct Row {
     found: Found,
     name: String,
+    /// The name in lower case, to sort by, when that differs from the name.
+    lower: Option<Box<str>>,
     location: String,
     kind: String,
-    modified: String,
 }
 
 impl Row {
@@ -164,18 +249,21 @@ impl Row {
             .rsplit_once('.')
             .filter(|(stem, _)| !stem.is_empty())
             .map_or_else(String::new, |(_, ext)| ext.to_uppercase());
-        let modified = found.modified.map_or_else(String::new, |t| {
-            chrono::DateTime::<chrono::Local>::from(t)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        });
+        let lower = name
+            .chars()
+            .any(char::is_uppercase)
+            .then(|| name.to_lowercase().into());
         Self {
             found,
             name,
+            lower,
             location,
             kind,
-            modified,
         }
+    }
+
+    fn sort_name(&self) -> &str {
+        self.lower.as_deref().unwrap_or(&self.name)
     }
 
     fn full_path(&self) -> String {
@@ -186,14 +274,37 @@ impl Row {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum SortBy {
-    Name,
-    Location,
-    Size,
-    Hits,
-    Kind,
-    Modified,
+fn column_title(column: ListColumn) -> &'static str {
+    match column {
+        ListColumn::Name => "Name",
+        ListColumn::Location => "Location",
+        ListColumn::Size => "Size",
+        ListColumn::Hits => "Hits",
+        ListColumn::Kind => "Type",
+        ListColumn::Modified => "Modified",
+        ListColumn::Created => "Created",
+        ListColumn::Accessed => "Last access",
+    }
+}
+
+fn default_width(column: ListColumn) -> f32 {
+    match column {
+        ListColumn::Name => 180.0,
+        ListColumn::Location => 220.0,
+        ListColumn::Size => 75.0,
+        ListColumn::Hits => 62.0,
+        ListColumn::Kind => 100.0,
+        ListColumn::Modified | ListColumn::Created => 125.0,
+        ListColumn::Accessed => 130.0,
+    }
+}
+
+fn format_time(time: Option<SystemTime>) -> String {
+    time.map_or_else(String::new, |t| {
+        chrono::DateTime::<chrono::Local>::from(t)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -206,8 +317,11 @@ enum Tab {
 enum Action {
     Open,
     OpenFolder,
+    Shell,
     CopyPath,
     CopyName,
+    SearchSelection,
+    SearchResults,
 }
 
 struct Run {
@@ -228,50 +342,155 @@ impl Run {
     }
 }
 
+/// What the folder dialog returned, and whether to add it to what is there.
+struct Picked {
+    folder: Option<PathBuf>,
+    add: bool,
+}
+
 pub struct App {
-    form: Form,
+    typed: Typed,
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    /// An open folder dialog, running on its own thread.
+    picking: Option<Receiver<Picked>>,
+    first_frame: bool,
+    /// Make the table forget its column widths and take the saved ones.
+    reset_table: bool,
+    /// Where the scroll bar was dragged to, for the table to apply.
+    scroll_offset: Option<f32>,
+    /// Width of the controls to the right of "Look in", as last drawn.
+    controls_width: f32,
+    kde_colors: Option<KdeColors>,
+    applied_theme: Option<ThemeChoice>,
     run: Option<Run>,
+    /// The query of the results on screen, and the one being read for its
+    /// hits and lines.
+    query: Option<Query>,
+    detail: Option<(usize, Handle)>,
     rows: Vec<Row>,
-    /// Display order: indexes into `rows`.
+    /// The rows shown, in display order: indexes into `rows`.
     order: Vec<usize>,
-    sort: Option<(SortBy, bool)>,
+    /// Only these types are shown; empty shows everything. Not saved.
+    types: BTreeSet<String>,
+    /// Every type among the results.
+    kinds: BTreeSet<String>,
+    sort: Option<(ListColumn, bool)>,
     sort_dirty: bool,
     last_sort: Instant,
-    selected: Option<usize>,
+    /// How long the last sort took.
+    sort_took: Duration,
+    /// Selected rows, as indexes into `rows`.
+    selection: HashSet<usize>,
+    /// The row last clicked: shown in "Hits" and moved by the arrow keys.
+    focus: Option<usize>,
+    /// Where a Shift+click range starts.
+    anchor: Option<usize>,
+    /// Searched instead of "Look in" when set, with the words shown there.
+    scope: Option<(Arc<Selection>, String)>,
     found_bytes: u64,
+    /// Rows that are there only because they could not be read.
+    unreadable: usize,
     tab: Tab,
     message: Option<String>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, root: Option<PathBuf>) -> Self {
-        cc.egui_ctx.set_theme(egui::Theme::Light);
-        let today = jiff::ZonedDateTime::now().date();
-        let root = root
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_else(|| "/".into());
+    pub fn new(_cc: &eframe::CreationContext<'_>, root: Option<PathBuf>) -> Self {
+        let settings_path = Settings::default_path();
+        let mut settings = settings_path
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default();
+        settings.unit = settings.unit.min(UNITS.len() - 1);
+        complete_columns(&mut settings.columns);
+        if let Some(root) = root {
+            settings.root = root.display().to_string();
+        } else if settings.root.is_empty() {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            settings.root = home.unwrap_or_else(|| "/".into()).display().to_string();
+        }
         Self {
-            form: Form {
-                name_ignore_case: true,
-                text_ignore_case: true,
-                root: root.display().to_string(),
-                subfolders: true,
-                unit: 1,
-                after: today,
-                before: today,
-                ..Form::default()
-            },
+            typed: Typed::default(),
+            settings,
+            settings_path,
+            picking: None,
+            first_frame: true,
+            reset_table: true,
+            scroll_offset: None,
+            controls_width: 300.0,
+            kde_colors: style::read_kde_colors(),
+            applied_theme: None,
             run: None,
+            query: None,
+            detail: None,
             rows: Vec::new(),
             order: Vec::new(),
+            types: BTreeSet::new(),
+            kinds: BTreeSet::new(),
             sort: None,
             sort_dirty: false,
             last_sort: Instant::now(),
-            selected: None,
+            sort_took: Duration::ZERO,
+            selection: HashSet::new(),
+            focus: None,
+            anchor: None,
+            scope: None,
             found_bytes: 0,
+            unreadable: 0,
             tab: Tab::default(),
             message: None,
         }
+    }
+
+    /// Saves, taking the histories from disk first so that several open
+    /// windows do not erase each other's entries.
+    fn persist(&mut self, new_search: bool) {
+        let Some(path) = &self.settings_path else {
+            return;
+        };
+        if path.exists() {
+            let disk = Settings::load(path);
+            self.settings.names = disk.names;
+            self.settings.texts = disk.texts;
+            self.settings.roots = disk.roots;
+        }
+        let limit = self.settings.history_limit.min(MAX_HISTORY);
+        if new_search {
+            remember(&mut self.settings.names, &self.typed.name, limit);
+            remember(&mut self.settings.texts, &self.typed.text, limit);
+            // A search within results says nothing about the folder field.
+            if self.scope.is_none() {
+                remember(&mut self.settings.roots, &self.settings.root, limit);
+            }
+        } else {
+            self.settings.names.truncate(limit);
+            self.settings.texts.truncate(limit);
+            self.settings.roots.truncate(limit);
+        }
+        if let Err(e) = self.settings.save(path) {
+            self.message = Some(format!("Could not save settings: {e}"));
+        }
+    }
+
+    fn pick_folder(&mut self, ctx: &egui::Context, add: bool) {
+        if self.picking.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let current = locations(&self.settings.root).into_iter().next();
+        let ctx = ctx.clone();
+        // On its own thread so the window keeps repainting behind the dialog.
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(current) = current {
+                dialog = dialog.set_directory(current);
+            }
+            let folder = dialog.pick_folder();
+            let _ = tx.send(Picked { folder, add });
+            ctx.request_repaint();
+        });
+        self.picking = Some(rx);
     }
 
     fn running(&self) -> bool {
@@ -279,13 +498,20 @@ impl App {
     }
 
     fn start(&mut self) {
-        match self.form.query() {
+        let scope = self.scope.as_ref().map(|(selection, _)| selection);
+        match build_query(&self.typed, &self.settings, scope) {
             Ok(query) => {
                 self.rows.clear();
+                self.kinds.clear();
                 self.order.clear();
-                self.selected = None;
+                self.selection.clear();
+                self.focus = None;
+                self.anchor = None;
                 self.found_bytes = 0;
+                self.unreadable = 0;
                 self.message = None;
+                self.detail = None;
+                self.query = Some(query.clone());
                 self.run = Some(Run {
                     handle: search::spawn(query),
                     paused: false,
@@ -293,6 +519,7 @@ impl App {
                     elapsed: Duration::ZERO,
                     done: false,
                 });
+                self.persist(true);
             }
             Err(e) => {
                 self.message = Some(e);
@@ -326,21 +553,95 @@ impl App {
         }
         // Read before draining, so nothing sent before the finish is missed.
         let finished = run.handle.shared.is_finished();
+        let started = Instant::now();
         let mut taken = 0;
-        for found in run.handle.results.try_iter().take(PER_FRAME) {
-            self.found_bytes += found.size;
-            self.order.push(self.rows.len());
-            self.rows.push(Row::new(found));
+        let mut drained = true;
+        for found in run.handle.results.try_iter() {
+            if found.error.is_some() {
+                self.unreadable += 1;
+            } else {
+                self.found_bytes += found.size;
+            }
+            let row = Row::new(found);
+            if self.types.is_empty() || self.types.contains(&row.kind) {
+                self.order.push(self.rows.len());
+            }
+            if !self.kinds.contains(&row.kind) {
+                self.kinds.insert(row.kind.clone());
+            }
+            self.rows.push(row);
             self.sort_dirty = true;
             taken += 1;
+            if taken % 256 == 0 && started.elapsed() >= INTAKE {
+                drained = false;
+                break;
+            }
         }
-        if finished && taken < PER_FRAME {
+        if finished && drained {
             run.elapsed = run.elapsed();
             run.done = true;
         }
         if !run.done {
-            ctx.request_repaint_after(Duration::from_millis(if taken > 0 { 16 } else { 100 }));
+            // Straight on to the next frame while results are waiting.
+            let wait = match (drained, taken) {
+                (false, _) => 0,
+                (true, 0) => 100,
+                _ => 16,
+            };
+            ctx.request_repaint_after(Duration::from_millis(wait));
         }
+    }
+
+    /// Reads the focused result for its hits and lines, if the search stopped
+    /// at the first one.
+    fn detail(&mut self, ctx: &egui::Context) {
+        if let Some((i, handle)) = &self.detail {
+            let i = *i;
+            // Read before looking, so a result sent just now is not missed.
+            let finished = handle.shared.is_finished();
+            let found = handle
+                .results
+                .try_iter()
+                .find(|found| found.member == self.rows[i].found.member);
+            if found.is_some() || finished {
+                let row = &mut self.rows[i].found;
+                // Nothing found means the file has changed and no longer matches.
+                row.partial = None;
+                if let Some(found) = found {
+                    row.hits = found.hits;
+                    row.lines = found.lines;
+                    row.error = found.error;
+                }
+                self.sort_dirty = true;
+                self.detail = None;
+                ctx.request_repaint();
+            }
+        }
+        let Some(i) = self.focus else { return };
+        let wanted = self.rows.get(i).is_some_and(|r| r.found.partial.is_some());
+        if wanted
+            && self.detail.as_ref().is_none_or(|(at, _)| *at != i)
+            && let Some(query) = &self.query
+        {
+            // Replacing the handle stops the read of the previous one.
+            self.detail = Some((i, search::details(query, &self.rows[i].found)));
+        }
+        if self.detail.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    /// Rebuilds the shown rows after the type filter changed.
+    fn refilter(&mut self) {
+        let (rows, types) = (&self.rows, &self.types);
+        let shown = |i: usize| types.is_empty() || types.contains(&rows[i].kind);
+        self.order = (0..rows.len()).filter(|&i| shown(i)).collect();
+        // Hidden rows must not be acted on from the menu.
+        self.selection.retain(|&i| shown(i));
+        self.focus = self.focus.filter(|&i| shown(i));
+        self.anchor = self.anchor.filter(|&i| shown(i));
+        self.sort_dirty = true;
+        self.last_sort = Instant::now() - Duration::from_secs(1);
     }
 
     fn resort(&mut self) {
@@ -349,24 +650,29 @@ impl App {
         };
         // Re-sorting every frame is wasteful while results stream in.
         if !self.sort_dirty
-            || (self.running() && self.last_sort.elapsed() < Duration::from_millis(500))
+            || (self.running()
+                && self.last_sort.elapsed() < Duration::from_millis(500).max(self.sort_took * 10))
         {
             return;
         }
+        let started = Instant::now();
         let rows = &self.rows;
         self.order.sort_by(|&a, &b| {
             let (a, b) = (&rows[a], &rows[b]);
             let order = match by {
-                SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SortBy::Location => a.location.cmp(&b.location),
-                SortBy::Size => a.found.size.cmp(&b.found.size),
-                SortBy::Hits => a.found.hits.cmp(&b.found.hits),
-                SortBy::Kind => a.kind.cmp(&b.kind),
-                SortBy::Modified => a.found.modified.cmp(&b.found.modified),
+                ListColumn::Name => a.sort_name().cmp(b.sort_name()),
+                ListColumn::Location => a.location.cmp(&b.location),
+                ListColumn::Size => a.found.size.cmp(&b.found.size),
+                ListColumn::Hits => a.found.hits.cmp(&b.found.hits),
+                ListColumn::Kind => a.kind.cmp(&b.kind),
+                ListColumn::Modified => a.found.modified.cmp(&b.found.modified),
+                ListColumn::Created => a.found.created.cmp(&b.found.created),
+                ListColumn::Accessed => a.found.accessed.cmp(&b.found.accessed),
             };
             if ascending { order } else { order.reverse() }
         });
         self.sort_dirty = false;
+        self.sort_took = started.elapsed();
         self.last_sort = Instant::now();
     }
 
@@ -374,127 +680,192 @@ impl App {
         let running = self.running();
         let paused = self.run.as_ref().is_some_and(|r| r.paused);
         let start = std::cell::Cell::new(false);
-        let submit = |response: egui::Response, ui: &egui::Ui| {
+        let submit = |response: &egui::Response, ui: &egui::Ui| {
             if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 start.set(true);
             }
         };
-        let form = &mut self.form;
-        let (mut pause, mut stop) = (false, false);
+        let (mut pause, mut stop, mut browse) = (false, false, false);
+        let focus_name = std::mem::take(&mut self.first_frame);
+        let active = self.advanced_count();
+        let typed = &mut self.typed;
+        let settings = &mut self.settings;
 
         ui.add_space(6.0);
+        // The buttons take the right edge; each field then gets what its row
+        // has left, so all three end at the same place.
+        let reserved = self.controls_width;
+        let mut used = reserved;
         ui.horizontal_top(|ui| {
-            let buttons = 90.0;
-            let field = (ui.available_width() - buttons - 500.0).max(160.0);
-            egui::Grid::new("form")
-                .num_columns(3)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label("File name:");
-                    let hint = "part of the name, or a pattern with * and ?";
-                    submit(
-                        ui.add_sized(
-                            [field, 20.0],
-                            TextEdit::singleline(&mut form.name).hint_text(hint),
-                        ),
-                        ui,
-                    );
-                    flags(ui, &mut form.name_ignore_case, &mut form.name_regex);
-                    ui.end_row();
-
-                    ui.label("Containing text:");
-                    submit(
-                        ui.add_sized([field, 20.0], TextEdit::singleline(&mut form.text)),
-                        ui,
-                    );
-                    flags(ui, &mut form.text_ignore_case, &mut form.text_regex);
-                    ui.end_row();
-
-                    ui.label("Look in:");
-                    submit(
-                        ui.add_sized([field, 20.0], TextEdit::singleline(&mut form.root)),
-                        ui,
-                    );
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut form.subfolders, "Subfolders");
-                        ui.checkbox(&mut form.archives, "Archives")
-                            .on_hover_text("Also search inside zip, jar, tar and tar.gz files");
-                        if ui.button("Browse...").clicked() {
-                            let current = expand_home(form.root.trim());
-                            // Blocks the window while the system dialog is open.
-                            if let Some(dir) =
-                                rfd::FileDialog::new().set_directory(current).pick_folder()
-                            {
-                                form.root = dir.display().to_string();
-                            }
-                        }
-                        ui.menu_button("Mounts", |ui| {
-                            for mount in mounts() {
-                                if ui.button(&mount).clicked() {
-                                    form.root = mount;
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                    ui.end_row();
-                });
-
-            ui.add_space(8.0);
+            let buttons_width = 82.0;
+            let rows_width = ui.available_width() - buttons_width - ui.spacing().item_spacing.x;
             ui.vertical(|ui| {
-                let size = egui::vec2(buttons - 8.0, 22.0);
+                ui.set_width(rows_width);
+                let row =
+                    |ui: &mut egui::Ui,
+                     label: &str,
+                     edit: TextEdit<'_>,
+                     controls: &mut dyn FnMut(&mut egui::Ui, &egui::Response)| {
+                        ui.horizontal(|ui| {
+                            let size = egui::vec2(110.0, 24.0);
+                            let left = egui::Layout::left_to_right(egui::Align::Center);
+                            ui.allocate_ui_with_layout(size, left, |ui| {
+                                ui.set_min_size(size);
+                                ui.label(label);
+                            });
+                            let field = (ui.available_width() - reserved).max(200.0);
+                            let response = ui.add_sized([field, 24.0], edit);
+                            let width = ui
+                                .horizontal(|ui| controls(ui, &response))
+                                .response
+                                .rect
+                                .width();
+                            (response, width + ui.spacing().item_spacing.x)
+                        })
+                        .inner
+                    };
+
+                let hint = match settings.name_syntax {
+                    Syntax::Plain => "part of the name, or a pattern with * and ?",
+                    Syntax::Boolean => "boolean: report AND (2025 OR 2026) NOT draft",
+                    Syntax::Regex => "regular expression",
+                    Syntax::Hex => "",
+                };
+                let edit = TextEdit::singleline(&mut typed.name).hint_text(hint);
+                let mut chosen = None;
+                let mut any_case = settings.name_any_case;
+                let (response, _) = row(ui, "File name:", edit, &mut |ui, field| {
+                    history(ui, field, &mut chosen, &settings.names, "Recent file names");
+                    match_case(ui, &mut any_case);
+                });
+                settings.name_any_case = any_case;
+                if focus_name {
+                    response.request_focus();
+                }
+                submit(&response, ui);
+                if let Some(value) = chosen {
+                    typed.name = value;
+                }
+
+                let hint = match settings.text_syntax {
+                    Syntax::Plain => "",
+                    Syntax::Boolean => "boolean: invoice AND NOT \"paid in full\"",
+                    Syntax::Regex => "regular expression",
+                    Syntax::Hex => "bytes in hex, starting with x: x1BFFDB",
+                };
+                let edit = TextEdit::singleline(&mut typed.text).hint_text(hint);
+                let mut chosen = None;
+                let mut any_case = settings.text_any_case;
+                let (response, _) = row(ui, "Containing text:", edit, &mut |ui, field| {
+                    history(
+                        ui,
+                        field,
+                        &mut chosen,
+                        &settings.texts,
+                        "Recent text searches",
+                    );
+                    match_case(ui, &mut any_case);
+                });
+                settings.text_any_case = any_case;
+                submit(&response, ui);
+                if let Some(value) = chosen {
+                    typed.text = value;
+                }
+
+                let mut root = std::mem::take(&mut settings.root);
+                let scoped = self.scope.as_ref().map(|(_, label)| label.clone());
+                let mut label = scoped.clone().unwrap_or_default();
+                let edit = match scoped {
+                    Some(_) => TextEdit::singleline(&mut label).interactive(false),
+                    None => TextEdit::singleline(&mut root),
+                };
+                let mut unscope = false;
+                let mut chosen = None;
+                let (response, width) = row(ui, "Look in:", edit, &mut |ui, field| {
+                    history(ui, field, &mut chosen, &settings.roots, "Recent folders");
+                    browse = icon_button(
+                        ui,
+                        Icon::Folder,
+                        false,
+                        "Open another folder\nCtrl+click to add one",
+                    )
+                    .clicked();
+                    if scoped.is_some() {
+                        let name = "Back to searching the folder";
+                        unscope |= icon_button(ui, Icon::Close, false, name).clicked();
+                    }
+                    let deep = settings.subfolders;
+                    let name = if deep {
+                        "Searching subfolders"
+                    } else {
+                        "This folder only"
+                    };
+                    // Means nothing for a list of files.
+                    ui.add_enabled_ui(scoped.is_none(), |ui| {
+                        if icon_button(ui, Icon::Folders, deep, name).clicked() {
+                            settings.subfolders = !deep;
+                        }
+                    });
+                    let open = settings.advanced_open;
+                    let name = "Advanced search";
+                    if icon_button(ui, Icon::Sliders, open, name).clicked() {
+                        settings.advanced_open = !open;
+                    }
+                    if active > 0 {
+                        ui.weak(format!("{active} set"));
+                    }
+                });
+                submit(&response, ui);
+                // Picking a folder from the history also leaves the selection.
+                if unscope || chosen.is_some() {
+                    self.scope = None;
+                }
+                settings.root = chosen.unwrap_or(root);
+                used = width;
+            });
+
+            ui.vertical(|ui| {
+                let size = egui::vec2(buttons_width, style::tool_size(ui));
                 let button = |ui: &mut egui::Ui, enabled: bool, label: &str| {
                     ui.add_enabled(enabled, egui::Button::new(label).min_size(size))
                         .clicked()
                 };
-                if button(ui, !running, "Start") {
+                let accent = ui.visuals().selection.bg_fill;
+                let on_accent = ui.visuals().selection.stroke.color;
+                let primary = egui::Button::new(RichText::new("Start").color(on_accent).strong())
+                    .fill(accent)
+                    .min_size(size);
+                if ui.add_enabled(!running, primary).clicked() {
                     start.set(true);
                 }
                 pause = button(ui, running, if paused { "Resume" } else { "Pause" });
                 stop = button(ui, running, "Stop");
             });
         });
+        if (used - reserved).abs() > 0.5 {
+            self.controls_width = used;
+            ui.ctx().request_repaint();
+        }
 
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("unit")
-                .width(70.0)
-                .selected_text(format!("Size ({})", UNITS[form.unit].0))
-                .show_ui(ui, |ui| {
-                    for (i, (label, _)) in UNITS.iter().enumerate() {
-                        ui.selectable_value(&mut form.unit, i, *label);
-                    }
-                });
-            ui.label("min");
-            submit(
-                ui.add(TextEdit::singleline(&mut form.min).desired_width(90.0)),
-                ui,
-            );
-            ui.label("max");
-            submit(
-                ui.add(TextEdit::singleline(&mut form.max).desired_width(90.0)),
-                ui,
-            );
-            ui.add_space(12.0);
-            ui.label("Modified:");
-            ui.checkbox(&mut form.after_on, "After");
-            ui.add_enabled(
-                form.after_on,
-                DatePickerButton::new(&mut form.after)
-                    .id_salt("after")
-                    .show_icon(false),
-            );
-            ui.checkbox(&mut form.before_on, "Before");
-            ui.add_enabled(
-                form.before_on,
-                DatePickerButton::new(&mut form.before)
-                    .id_salt("before")
-                    .show_icon(false),
-            );
+        // Slides open and closed.
+        let mut section = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            ui.make_persistent_id("advanced"),
+            settings.advanced_open,
+        );
+        section.set_open(settings.advanced_open);
+        section.show_body_unindented(ui, |ui| {
+            if advanced(ui, settings) {
+                start.set(true);
+            }
         });
+        section.store(ui.ctx());
         ui.add_space(6.0);
 
-        // Start stops any earlier run when its handle is dropped.
+        if browse {
+            let add = ui.input(|i| i.modifiers.command);
+            self.pick_folder(ui.ctx(), add);
+        }
         if start.get() && !running {
             self.start();
         }
@@ -504,6 +875,28 @@ impl App {
         if stop {
             self.stop();
         }
+    }
+
+    /// Advanced settings that differ from the defaults, so that a closed panel
+    /// does not hide an active filter.
+    fn advanced_count(&self) -> usize {
+        let s = &self.settings;
+        let dates = [&s.modified, &s.created, &s.accessed];
+        [
+            s.name_syntax != Syntax::Plain,
+            s.text_syntax != Syntax::Plain,
+            !s.documents,
+            s.archives,
+            s.binaries,
+            !s.min.trim().is_empty() || !s.max.trim().is_empty(),
+            !s.owner.trim().is_empty(),
+            !s.group.trim().is_empty(),
+            !s.permissions.trim().is_empty(),
+        ]
+        .into_iter()
+        .chain(dates.map(|d| d.after_on || d.before_on))
+        .filter(|&on| on)
+        .count()
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
@@ -529,9 +922,7 @@ impl App {
             checked = shared.checked.load(Ordering::Relaxed);
             checked_bytes = shared.checked_bytes.load(Ordering::Relaxed);
             errors = shared.errors.load(Ordering::Relaxed);
-            let state = if shared.truncated.load(Ordering::Relaxed) {
-                "Stopped: result limit reached"
-            } else if run.paused {
+            let state = if run.paused {
                 "Paused"
             } else if !run.done {
                 "Searching..."
@@ -549,25 +940,49 @@ impl App {
                 ui.label("Found:");
                 ui.label(format!(
                     "{} items ({})",
-                    self.rows.len(),
+                    self.rows.len() - self.unreadable,
                     human_size(self.found_bytes)
                 ));
                 ui.end_row();
+                if !self.types.is_empty() {
+                    ui.label("Shown:");
+                    let (shown, all) = (self.order.len(), self.rows.len());
+                    ui.label(format!("{shown} of {all} (type filter)"));
+                    ui.end_row();
+                }
                 ui.label("Checked:");
                 ui.label(format!("{checked} items ({})", human_size(checked_bytes)));
                 ui.end_row();
+                if errors > 0 {
+                    let red = ui.visuals().error_fg_color;
+                    ui.colored_label(red, "Unreadable:");
+                    ui.colored_label(red, format!("{errors} items, listed in red"));
+                    ui.end_row();
+                }
+                if let Some(run) = &self.run {
+                    let shared = &run.handle.shared;
+                    let threads = shared.threads.load(Ordering::Relaxed);
+                    if threads > 0 {
+                        let note = if shared.hard_disk.load(Ordering::Relaxed) {
+                            " (hard disk)"
+                        } else {
+                            ""
+                        };
+                        ui.label("Threads:");
+                        ui.label(format!("{threads}{note}"));
+                        ui.end_row();
+                    }
+                }
                 ui.label("Status:");
                 ui.label(status);
                 ui.end_row();
             });
-        if self.rows.len() as u64 >= MAX_RESULTS {
-            ui.label(format!("Only the first {MAX_RESULTS} results are listed."));
-        }
         if let Some(message) = &self.message {
             ui.add_space(12.0);
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
-        if errors > 0 {
+        // Only needed for errors that have no row of their own.
+        if errors > self.unreadable as u64 {
             ui.add_space(12.0);
             egui::CollapsingHeader::new(format!("{errors} items could not be read")).show(
                 ui,
@@ -585,13 +1000,22 @@ impl App {
     }
 
     fn hits(&self, ui: &mut egui::Ui) {
-        let Some(row) = self.selected.and_then(|i| self.rows.get(i)) else {
+        let Some(row) = self.focus.and_then(|i| self.rows.get(i)) else {
             ui.label("Select a result to see its matching lines.");
             return;
         };
         ui.add(egui::Label::new(RichText::new(row.full_path()).strong()).wrap());
+        if let Some(error) = &row.found.error {
+            let message = format!("Could not be read: {error}");
+            ui.colored_label(ui.visuals().error_fg_color, message);
+            return;
+        }
+        if row.found.partial.is_some() {
+            ui.label("Reading...");
+            return;
+        }
         if row.found.lines.is_empty() {
-            ui.label("No text search was made.");
+            ui.label("No matching lines to show.");
             return;
         }
         ui.label(format!(
@@ -615,7 +1039,12 @@ impl App {
             |ui, range| {
                 for line in &row.found.lines[range] {
                     let mut job = LayoutJob::default();
-                    job.append(&format!("{:>6}  ", line.number), 0.0, number.clone());
+                    let place = if line.at_offset {
+                        format!("{:08X}  ", line.number)
+                    } else {
+                        format!("{:>6}  ", line.number)
+                    };
+                    job.append(&place, 0.0, number.clone());
                     let mut at = 0;
                     for &(start, end) in &line.ranges {
                         let parts = (line.text.get(at..start), line.text.get(start..end));
@@ -642,8 +1071,11 @@ impl App {
         let typing = ui.ctx().egui_wants_keyboard_input();
         let mut scroll_to = None;
         if !typing && !self.order.is_empty() {
+            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
+                self.selection = self.order.iter().copied().collect();
+            }
             let current = self
-                .selected
+                .focus
                 .and_then(|s| self.order.iter().position(|&i| i == s));
             let (up, down, enter) = ui.input(|i| {
                 (
@@ -658,104 +1090,236 @@ impl App {
                     Some(p) => (p + 1).min(self.order.len() - 1),
                     None => 0,
                 };
-                self.selected = Some(self.order[next]);
+                let shift = ui.input(|i| i.modifiers.shift);
+                self.select(self.order[next], shift, false, false);
                 self.tab = Tab::Hits;
                 scroll_to = Some(next);
             }
             if enter && current.is_some() {
-                action = self.selected.map(|i| (i, Action::Open));
+                action = self.focus.map(|i| (i, Action::Open));
             }
         }
 
-        {
-            let mut table = TableBuilder::new(ui)
-                .striped(true)
-                .resizable(true)
-                .auto_shrink(false)
-                .sense(egui::Sense::click())
-                .column(Column::initial(180.0).at_least(80.0).clip(true))
-                .column(Column::initial(260.0).at_least(80.0).clip(true))
-                .column(Column::initial(80.0).at_least(50.0).clip(true))
-                .column(Column::initial(50.0).at_least(40.0).clip(true))
-                .column(Column::initial(60.0).at_least(40.0).clip(true))
-                .column(Column::remainder().at_least(130.0).clip(true));
-            if let Some(row) = scroll_to {
-                table = table.scroll_to_row(row, None);
-            }
-            table
-                .header(22.0, |mut header| {
-                    for (title, by) in [
-                        ("Name", SortBy::Name),
-                        ("Location", SortBy::Location),
-                        ("Size", SortBy::Size),
-                        ("Hits", SortBy::Hits),
-                        ("Type", SortBy::Kind),
-                        ("Modified", SortBy::Modified),
-                    ] {
-                        header.col(|ui| {
-                            let arrow = match self.sort {
-                                Some((s, true)) if s == by => " ^",
-                                Some((s, false)) if s == by => " v",
-                                _ => "",
-                            };
-                            let title = RichText::new(format!("{title}{arrow}")).strong();
-                            if ui.add(egui::Button::new(title).frame(false)).clicked() {
-                                sort_clicked = Some(by);
-                            }
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(20.0, self.order.len(), |mut table_row| {
-                        let index = self.order[table_row.index()];
-                        let row = &self.rows[index];
-                        table_row.set_selected(self.selected == Some(index));
-                        let cell = |ui: &mut egui::Ui, text: &str| {
-                            ui.add(egui::Label::new(text).selectable(false).truncate());
-                        };
-                        table_row.col(|ui| cell(ui, &row.name));
-                        table_row.col(|ui| cell(ui, &row.location));
-                        table_row.col(|ui| cell(ui, &human_size(row.found.size)));
-                        table_row.col(|ui| {
-                            if row.found.hits > 0 {
-                                cell(ui, &row.found.hits.to_string())
-                            }
-                        });
-                        table_row.col(|ui| cell(ui, &row.kind));
-                        table_row.col(|ui| cell(ui, &row.modified));
-
-                        let response = table_row.response();
-                        if response.clicked() || response.secondary_clicked() {
-                            clicked = Some(index);
-                        }
-                        if response.double_clicked() {
-                            action = Some((index, Action::Open));
-                        }
-                        response.context_menu(|ui| {
-                            for (label, a) in [
-                                ("Open", Action::Open),
-                                ("Open containing folder", Action::OpenFolder),
-                                ("Copy full path", Action::CopyPath),
-                                ("Copy file name", Action::CopyName),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    action = Some((index, a));
-                                    ui.close();
+        let columns = self.settings.columns.clone();
+        let mut widths = self.settings.widths.clone();
+        let mut moved = None;
+        let mut drop_line = None;
+        let mut types = self.types.clone();
+        // Eight columns are wider than a small window, so the list scrolls sideways.
+        // The table's own vertical bar would sit past the last column, out of
+        // sight, so one is drawn at the edge of the panel instead.
+        let mut area = ui.available_rect_before_wrap();
+        let bar_left = area.right() - style::SCROLL_BAR;
+        area.max.x = bar_left - 4.0;
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let body = egui::ScrollArea::horizontal()
+            .auto_shrink(false)
+            .show(&mut inner, |ui| {
+                let mut table = TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .auto_shrink(false)
+                    .sense(egui::Sense::click())
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                if let Some(offset) = self.scroll_offset.take() {
+                    table = table.vertical_scroll_offset(offset);
+                }
+                for &column in &columns {
+                    let width = widths.get(&column).copied();
+                    let width = width.unwrap_or_else(|| default_width(column));
+                    // Type also has its filter button to fit.
+                    let least = if column == ListColumn::Kind {
+                        96.0
+                    } else {
+                        40.0
+                    };
+                    let column = Column::initial(width.max(least));
+                    table = table.column(column.at_least(least).clip(true));
+                }
+                if std::mem::take(&mut self.reset_table) {
+                    table.reset();
+                }
+                if let Some(row) = scroll_to {
+                    table = table.scroll_to_row(row, None);
+                }
+                table
+                    .header(30.0, |mut header| {
+                        for &column in &columns {
+                            header.col(|ui| {
+                                let direction = self
+                                    .sort
+                                    .and_then(|(s, ascending)| (s == column).then_some(ascending));
+                                let title = column_title(column);
+                                // Cells stack their widgets, so the filter needs a row.
+                                let response = ui
+                                    .horizontal(|ui| {
+                                        let response = style::sort_header(ui, title, direction);
+                                        if column == ListColumn::Kind {
+                                            type_menu(ui, &self.kinds, &mut types);
+                                        }
+                                        response
+                                    })
+                                    .inner;
+                                if response.clicked() {
+                                    sort_clicked = Some(column);
                                 }
+                                // Dragging a header onto another moves its column.
+                                response.dnd_set_drag_payload(column);
+                                if response.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                }
+                                let cell = ui.max_rect();
+                                widths.insert(column, cell.width());
+                                let over = ui.rect_contains_pointer(cell);
+                                if let Some(dragged) =
+                                    egui::DragAndDrop::payload::<ListColumn>(ui.ctx())
+                                    && over
+                                    && *dragged != column
+                                {
+                                    let color = ui.visuals().selection.bg_fill;
+                                    ui.painter().rect_stroke(
+                                        cell,
+                                        4.0,
+                                        egui::Stroke::new(2.0, color),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    // A column moved rightwards lands after
+                                    // this one, leftwards before it.
+                                    let at = |c| columns.iter().position(|&o| o == c);
+                                    let gap = ui.spacing().item_spacing.x / 2.0;
+                                    drop_line = Some(if at(*dragged) < at(column) {
+                                        cell.right() + gap
+                                    } else {
+                                        cell.left() - gap
+                                    });
+                                    if ui.input(|i| i.pointer.any_released()) {
+                                        moved = Some((*dragged, column));
+                                    }
+                                }
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(26.0, self.order.len(), |mut table_row| {
+                            let index = self.order[table_row.index()];
+                            let row = &self.rows[index];
+                            let selected = self.selection.contains(&index);
+                            table_row.set_selected(selected);
+                            // Red for unreadable, blue for inside an archive.
+                            // The selection colour wins, to stay legible.
+                            let unreadable = row.found.error.is_some();
+                            let member = row.found.member.is_some();
+                            let cell = |ui: &mut egui::Ui, text: &str| {
+                                let mut text = RichText::new(text);
+                                if !selected && unreadable {
+                                    text = text.color(ui.visuals().error_fg_color);
+                                } else if !selected && member {
+                                    let dark = ui.visuals().dark_mode;
+                                    text = text.color(style::archive_color(dark));
+                                }
+                                ui.add(egui::Label::new(text).selectable(false).truncate());
+                            };
+                            for &column in &columns {
+                                table_row.col(|ui| match column {
+                                    ListColumn::Name => cell(ui, &row.name),
+                                    ListColumn::Location => cell(ui, &row.location),
+                                    ListColumn::Size => cell(ui, &human_size(row.found.size)),
+                                    ListColumn::Hits if row.found.hits > 0 => {
+                                        cell(ui, &row.found.hits.to_string())
+                                    }
+                                    ListColumn::Hits => {}
+                                    ListColumn::Kind => cell(ui, &row.kind),
+                                    ListColumn::Modified => {
+                                        cell(ui, &format_time(row.found.modified))
+                                    }
+                                    ListColumn::Created => {
+                                        cell(ui, &format_time(row.found.created))
+                                    }
+                                    ListColumn::Accessed => {
+                                        cell(ui, &format_time(row.found.accessed))
+                                    }
+                                });
                             }
-                        });
-                    });
-                });
-        }
 
+                            let response = table_row.response();
+                            if response.clicked() || response.secondary_clicked() {
+                                clicked = Some((index, response.secondary_clicked()));
+                            }
+                            if response.double_clicked() {
+                                action = Some((index, Action::Open));
+                            }
+                            response.context_menu(|ui| {
+                                let entries = [
+                                    Some(("Open", Action::Open)),
+                                    Some(("Explore here...", Action::OpenFolder)),
+                                    Some(("Shell here...", Action::Shell)),
+                                    Some(("Copy Path", Action::CopyPath)),
+                                    Some(("Copy file name", Action::CopyName)),
+                                    None,
+                                    Some(("Search Within selection", Action::SearchSelection)),
+                                    Some(("Search Within Result List", Action::SearchResults)),
+                                ];
+                                for entry in entries {
+                                    let Some((label, a)) = entry else {
+                                        ui.separator();
+                                        continue;
+                                    };
+                                    if ui.button(label).clicked() {
+                                        action = Some((index, a));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                    })
+            })
+            .inner;
+
+        if let Some(x) = drop_line {
+            let color = ui.visuals().selection.bg_fill;
+            ui.painter().with_clip_rect(area.expand(3.0)).vline(
+                x,
+                area.top()..=body.inner_rect.bottom(),
+                egui::Stroke::new(3.0, color),
+            );
+        }
+        let track = egui::Rect::from_x_y_ranges(
+            bar_left..=bar_left + style::SCROLL_BAR,
+            body.inner_rect.y_range(),
+        );
+        let dragged = style::scroll_bar(
+            ui,
+            track,
+            body.state.clamped_offset().y,
+            body.inner_rect.height(),
+            body.content_size.y,
+        );
+        if dragged.is_some() {
+            self.scroll_offset = dragged;
+            ui.ctx().request_repaint();
+        }
+        self.settings.widths = widths;
+        if types != self.types {
+            self.types = types;
+            self.refilter();
+            ui.ctx().request_repaint();
+        }
+        if let Some((dragged, target)) = moved {
+            move_column(&mut self.settings.columns, dragged, target);
+            self.reset_table = true;
+            // Saved at once, in case the window never closes cleanly.
+            self.persist(false);
+            ui.ctx().request_repaint();
+        }
         if let Some(by) = sort_clicked {
             let ascending = !matches!(self.sort, Some((s, true)) if s == by);
             self.sort = Some((by, ascending));
             self.sort_dirty = true;
             self.last_sort = Instant::now() - Duration::from_secs(1);
         }
-        if let Some(index) = clicked {
-            self.selected = Some(index);
+        if let Some((index, secondary)) = clicked {
+            let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+            self.select(index, shift, command, secondary);
             self.tab = Tab::Hits;
         }
         if let Some((index, action)) = action {
@@ -763,24 +1327,154 @@ impl App {
         }
     }
 
+    /// Applies a click the way file managers do.
+    fn select(&mut self, index: usize, shift: bool, command: bool, secondary: bool) {
+        let position = |i| self.order.iter().position(|&o| o == i);
+        let range = (shift && !secondary)
+            .then(|| self.anchor.and_then(position).zip(position(index)))
+            .flatten();
+        if secondary {
+            // The menu acts on the selection, unless opened outside it.
+            if !self.selection.contains(&index) {
+                self.selection = HashSet::from([index]);
+                self.anchor = Some(index);
+            }
+        } else if let Some((from, to)) = range {
+            if !command {
+                self.selection.clear();
+            }
+            let span = &self.order[from.min(to)..=from.max(to)];
+            self.selection.extend(span.iter().copied());
+        } else {
+            if !command {
+                self.selection = HashSet::from([index]);
+            } else if !self.selection.remove(&index) {
+                self.selection.insert(index);
+            }
+            self.anchor = Some(index);
+        }
+        self.focus = Some(index);
+    }
+
+    /// The selected rows, in the order shown.
+    fn selected_rows(&self) -> impl Iterator<Item = &Row> {
+        self.order
+            .iter()
+            .filter(|i| self.selection.contains(i))
+            .map(|&i| &self.rows[i])
+    }
+
+    /// Makes later searches look only at these files.
+    fn search_within(&mut self, selection: Selection, what: &str) {
+        if selection.is_empty() {
+            return;
+        }
+        let files = if selection.len() == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        let label = format!("{what}: {} {files}", selection.len());
+        self.scope = Some((Arc::new(selection), label));
+    }
+
     fn act(&mut self, ctx: &egui::Context, index: usize, action: Action) {
         let Some(row) = self.rows.get(index) else {
             return;
         };
         let path = &row.found.path;
+        let entry = |row: &'_ Row| (row.found.path.clone(), row.found.member.clone());
+        let selection_of = |entries: Vec<(PathBuf, Option<String>)>| {
+            Selection::new(entries.iter().map(|(p, m)| (p.as_path(), m.as_deref())))
+        };
         match action {
-            Action::CopyPath => ctx.copy_text(row.full_path()),
-            Action::CopyName => ctx.copy_text(row.name.clone()),
+            Action::CopyPath => {
+                let paths: Vec<_> = self.selected_rows().map(Row::full_path).collect();
+                ctx.copy_text(paths.join("\n"));
+            }
+            Action::CopyName => {
+                let names: Vec<_> = self.selected_rows().map(|r| r.name.as_str()).collect();
+                ctx.copy_text(names.join("\n"));
+            }
             // An archive member opens the archive itself.
             Action::Open => self.message = open(path).err(),
             Action::OpenFolder => {
                 self.message = open(path.parent().unwrap_or(path)).err();
+            }
+            Action::Shell => {
+                self.message = shell(path.parent().unwrap_or(path)).err();
+            }
+            Action::SearchSelection => {
+                let entries = self.selected_rows().map(entry).collect();
+                self.search_within(selection_of(entries), "Selection");
+            }
+            Action::SearchResults => {
+                let shown = self.order.iter().map(|&i| &self.rows[i]);
+                let entries = shown.map(entry).collect();
+                self.search_within(selection_of(entries), "Result list");
             }
         }
         if self.message.is_some() {
             self.tab = Tab::Summary;
         }
     }
+}
+
+/// The terminal chosen in KDE's settings, from the text of `kdeglobals`.
+fn kde_terminal(kdeglobals: &str) -> Option<&str> {
+    let mut general = false;
+    for line in kdeglobals.lines().map(str::trim) {
+        if line.starts_with('[') {
+            general = line == "[General]";
+        } else if general && let Some(command) = line.strip_prefix("TerminalApplication=") {
+            return Some(command.trim()).filter(|c| !c.is_empty());
+        }
+    }
+    None
+}
+
+/// Opens a terminal window in `folder`.
+fn shell(folder: &Path) -> Result<(), String> {
+    let kdeglobals = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".config/kdeglobals"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let chosen = kde_terminal(&kdeglobals).map(str::to_owned);
+    let candidates = chosen.into_iter().chain(std::env::var("TERMINAL")).chain(
+        [
+            "konsole",
+            "xdg-terminal-exec",
+            "gnome-terminal",
+            "xfce4-terminal",
+            "xterm",
+        ]
+        .map(str::to_owned),
+    );
+    for candidate in candidates {
+        // The setting may carry arguments of its own.
+        let mut words = candidate.split_whitespace();
+        let Some(program) = words.next() else {
+            continue;
+        };
+        let mut command = Command::new(program);
+        command.args(words).current_dir(folder);
+        // Konsole may hand the window to a process that is elsewhere.
+        if Path::new(program)
+            .file_name()
+            .is_some_and(|n| n == "konsole")
+        {
+            command.arg("--workdir").arg(folder);
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not run {program}: {e}")),
+        }
+    }
+    Err("No terminal program was found".into())
 }
 
 /// Hands the path to the desktop's default application.
@@ -793,19 +1487,277 @@ fn open(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn flags(ui: &mut egui::Ui, ignore_case: &mut bool, regex: &mut bool) {
-    ui.horizontal(|ui| {
-        // The button is lit when case matters.
-        if ui
-            .selectable_label(!*ignore_case, "Aa")
-            .on_hover_text("Match case")
-            .clicked()
-        {
-            *ignore_case = !*ignore_case;
+fn match_case(ui: &mut egui::Ui, ignore_case: &mut bool) {
+    // Lit means upper and lower case are treated the same.
+    let button = egui::Button::new("Aa")
+        .min_size(egui::Vec2::splat(style::tool_size(ui)))
+        .selected(*ignore_case);
+    let tooltip = if *ignore_case {
+        "Case-insensitive: on"
+    } else {
+        "Case-insensitive: off"
+    };
+    if ui.add(button).on_hover_text(tooltip).clicked() {
+        *ignore_case = !*ignore_case;
+    }
+}
+
+/// Dropdown of recent values; choosing one puts it in the field.
+fn history(
+    ui: &mut egui::Ui,
+    field: &egui::Response,
+    chosen: &mut Option<String>,
+    past: &[String],
+    tooltip: &str,
+) {
+    let button = icon_button(ui, Icon::Chevron, false, tooltip);
+    // The button opens the list, which hangs under the whole field.
+    let popup = egui::Popup::menu(&button).anchor(field);
+    let margin = egui::Frame::popup(ui.style()).total_margin().sum().x;
+    let width = field.rect.width() - margin;
+    popup.width(width).show(|ui| {
+        ui.set_width(width);
+        if past.is_empty() {
+            ui.label("Nothing yet");
         }
-        ui.toggle_value(regex, ".*")
-            .on_hover_text("Regular expression");
+        egui::ScrollArea::vertical()
+            .max_height(320.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for entry in past {
+                    let item = egui::Button::new(entry).truncate();
+                    if ui.add(item).clicked() {
+                        *chosen = Some(entry.clone());
+                        ui.close();
+                    }
+                }
+            });
     });
+}
+
+/// The drop-down on the Type header: tick the types to show.
+fn type_menu(ui: &mut egui::Ui, kinds: &BTreeSet<String>, types: &mut BTreeSet<String>) {
+    let button = style::filter_button(ui, !types.is_empty(), "Filter by type");
+    // Stays open while several are ticked.
+    let popup =
+        egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    popup.show(|ui| {
+        ui.set_min_width(160.0);
+        if ui.button("Show all types").clicked() {
+            types.clear();
+        }
+        ui.separator();
+        // Ticked types stay listed even when no result has them.
+        let mut listed: BTreeSet<&str> = kinds.iter().map(String::as_str).collect();
+        listed.extend(types.iter().map(String::as_str));
+        let mut toggled = None;
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for &kind in &listed {
+                    let name = if kind.is_empty() { "(none)" } else { kind };
+                    let mut on = types.contains(kind);
+                    if ui.checkbox(&mut on, name).changed() {
+                        toggled = Some((kind.to_owned(), on));
+                    }
+                }
+            });
+        match toggled {
+            Some((kind, true)) => {
+                types.insert(kind);
+            }
+            Some((kind, false)) => {
+                types.remove(&kind);
+            }
+            None => {}
+        }
+    });
+}
+
+/// Returns true when Enter was pressed in one of its fields.
+fn advanced(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
+    let mut enter = false;
+    ui.add_space(6.0);
+    ui.group(|ui| {
+        ui.set_width(ui.available_width());
+        let wide = ui.available_width() >= 1180.0;
+        ui.horizontal_top(|ui| {
+            syntax_grid(ui, settings);
+            ui.add_space(24.0);
+            egui::Grid::new("dates")
+                .num_columns(5)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    date_row(ui, "Modified", &mut settings.modified);
+                    date_row(ui, "Created", &mut settings.created);
+                    date_row(ui, "Last access", &mut settings.accessed);
+                });
+            if wide {
+                ui.add_space(24.0);
+                enter |= attribute_grid(ui, settings);
+            }
+        });
+        if !wide {
+            ui.add_space(6.0);
+            enter |= attribute_grid(ui, settings);
+        }
+    });
+    enter
+}
+
+fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
+    egui::Grid::new("syntax")
+        .num_columns(2)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("File name:");
+            ui.horizontal(|ui| {
+                let value = &mut settings.name_syntax;
+                ui.radio_value(value, Syntax::Plain, "Wildcards");
+                ui.radio_value(value, Syntax::Boolean, "Boolean");
+                ui.radio_value(value, Syntax::Regex, "Regular expression");
+            });
+            ui.end_row();
+            ui.label("Containing text:");
+            ui.horizontal(|ui| {
+                let value = &mut settings.text_syntax;
+                ui.radio_value(value, Syntax::Plain, "Plain text");
+                ui.radio_value(value, Syntax::Boolean, "Boolean");
+                ui.radio_value(value, Syntax::Regex, "Regular expression");
+                ui.radio_value(value, Syntax::Hex, "Hex");
+            });
+            ui.end_row();
+            ui.label("Search inside:");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut settings.documents, "Documents")
+                    .on_hover_text("PDF, Office and OpenDocument files");
+                ui.checkbox(&mut settings.binaries, "Binaries")
+                    .on_hover_text("Also find text inside programs and other binary files");
+                ui.checkbox(&mut settings.archives, "Archives")
+                    .on_hover_text("zip, jar, tar and tar.gz files");
+            });
+            ui.end_row();
+            ui.label("Theme:");
+            ui.horizontal(|ui| {
+                let value = &mut settings.theme;
+                ui.radio_value(value, ThemeChoice::Auto, "Follow KDE");
+                ui.radio_value(value, ThemeChoice::Light, "Light");
+                ui.radio_value(value, ThemeChoice::Dark, "Dark");
+            });
+            ui.end_row();
+            ui.label("History:");
+            ui.horizontal(|ui| {
+                ui.label("remember the last");
+                ui.add(egui::DragValue::new(&mut settings.history_limit).range(0..=MAX_HISTORY));
+                ui.label("searches");
+            });
+            ui.end_row();
+            ui.label("Unpack limit:");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut settings.unpack_limit)
+                        .range(1..=MAX_UNPACK)
+                        // Only a whole number counts, and only once typed out:
+                        // "8 TB" must not end up as 8.
+                        .custom_parser(|text| text.trim().parse::<u64>().ok().map(|n| n as f64))
+                        .update_while_editing(false),
+                )
+                .on_hover_text(
+                    "Largest archive inside an archive, or file in a solid or split RAR, \
+                     that is unpacked to be searched. Large ones are written to /var/tmp.",
+                );
+                let unit = &mut settings.unpack_unit;
+                *unit = (*unit).min(UNPACK_UNITS.len() - 1);
+                egui::ComboBox::from_id_salt("unpack unit")
+                    .width(60.0)
+                    .selected_text(UNPACK_UNITS[*unit].0)
+                    .show_ui(ui, |ui| {
+                        for (i, (label, _)) in UNPACK_UNITS.iter().enumerate() {
+                            ui.selectable_value(unit, i, *label);
+                        }
+                    });
+                ui.label("per file");
+            });
+            ui.end_row();
+        });
+}
+
+/// Size, ownership and permissions.
+fn attribute_grid(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
+    let mut enter = false;
+    let mut field = |ui: &mut egui::Ui, value: &mut String, width: f32, hint: &str| {
+        let edit = TextEdit::singleline(value)
+            .desired_width(width)
+            .hint_text(hint);
+        let response = ui.add_sized([width, 20.0], edit);
+        enter |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    };
+    egui::Grid::new("attributes")
+        .num_columns(2)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Size:");
+            ui.horizontal(|ui| {
+                field(ui, &mut settings.min, 70.0, "min");
+                field(ui, &mut settings.max, 70.0, "max");
+                egui::ComboBox::from_id_salt("unit")
+                    .width(60.0)
+                    .selected_text(UNITS[settings.unit].0)
+                    .show_ui(ui, |ui| {
+                        for (i, (label, _)) in UNITS.iter().enumerate() {
+                            ui.selectable_value(&mut settings.unit, i, *label);
+                        }
+                    });
+            });
+            ui.end_row();
+            ui.label("Owner:");
+            field(ui, &mut settings.owner, 180.0, "user name or id");
+            ui.end_row();
+            ui.label("Group:");
+            field(ui, &mut settings.group, 180.0, "group name or id");
+            ui.end_row();
+            ui.label("Permissions:");
+            ui.horizontal(|ui| {
+                let label = |kind| match kind {
+                    PermissionMatch::Exactly => "exactly",
+                    PermissionMatch::AllOf => "all of",
+                    PermissionMatch::AnyOf => "any of",
+                };
+                egui::ComboBox::from_id_salt("permission match")
+                    .width(70.0)
+                    .selected_text(label(settings.permission_match))
+                    .show_ui(ui, |ui| {
+                        for kind in [
+                            PermissionMatch::Exactly,
+                            PermissionMatch::AllOf,
+                            PermissionMatch::AnyOf,
+                        ] {
+                            ui.selectable_value(&mut settings.permission_match, kind, label(kind));
+                        }
+                    });
+                field(ui, &mut settings.permissions, 100.0, "644 or rwx");
+            });
+            ui.end_row();
+        });
+    enter
+}
+
+fn date_row(ui: &mut egui::Ui, label: &str, filter: &mut DateFilter) {
+    ui.label(format!("{label}:"));
+    let pick = |ui: &mut egui::Ui, text: &str, on: &mut bool, date: &mut Option<Date>| {
+        ui.checkbox(on, text);
+        let mut shown = date.unwrap_or_else(today);
+        let id = format!("{label} {text}");
+        let button = DatePickerButton::new(&mut shown)
+            .id_salt(&id)
+            .show_icon(false);
+        if ui.add_enabled(*on, button).changed() {
+            *date = Some(shown);
+        }
+    };
+    pick(ui, "From", &mut filter.after_on, &mut filter.after);
+    pick(ui, "To", &mut filter.before_on, &mut filter.before);
+    ui.end_row();
 }
 
 fn human_size(bytes: u64) -> String {
@@ -823,7 +1775,23 @@ fn human_size(bytes: u64) -> String {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.applied_theme != Some(self.settings.theme) {
+            let theme = self.settings.theme;
+            style::apply(ui.ctx(), theme, self.kde_colors.as_ref());
+            self.applied_theme = Some(theme);
+        }
         self.receive(ui.ctx());
+        self.detail(ui.ctx());
+        if let Some(rx) = &self.picking
+            && let Ok(choice) = rx.try_recv()
+        {
+            if let Some(folder) = choice.folder {
+                let current = if choice.add { &self.settings.root } else { "" };
+                self.settings.root = add_locations(current, &[folder]);
+                self.scope = None;
+            }
+            self.picking = None;
+        }
         Panel::top("form").show(ui, |ui| self.form_panel(ui));
         Panel::right("side")
             .resizable(true)
@@ -833,5 +1801,31 @@ impl eframe::App for App {
                 ui.take_available_space();
             });
         egui::CentralPanel::default().show(ui, |ui| self.table(ui));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_is_read_from_the_general_section() {
+        let text = "[KDE]\nTerminalApplication=no\n[General]\nTerminalApplication=kitty -1\n";
+        assert_eq!(kde_terminal(text), Some("kitty -1"));
+        assert_eq!(kde_terminal("[General]\nTerminalApplication=\n"), None);
+    }
+
+    #[test]
+    fn locations_are_split_and_added_once() {
+        let paths = |p: &[&str]| p.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(locations(" /a/x ;/b y; "), paths(&["/a/x", "/b y"]));
+        assert_eq!(locations("  "), paths(&[]));
+        let added = add_locations("/a;", &paths(&["/b", "/a", "/c"]));
+        assert_eq!(added, "/a; /b; /c");
+        assert_eq!(add_locations("", &paths(&["/b"])), "/b");
     }
 }

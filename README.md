@@ -1,30 +1,233 @@
 # Ransack
 
-Finds files by name, by contents, or both.
+A file search app for Linux that finds files by name, by contents, or both. It does not rely on
+pre-generated indexes or databases: every search reads the files as they are at that moment, so
+there is nothing to build or keep up to date.
 
-## Search rules
+Ransack is a homage to [Agent Ransack](https://www.mythicsoft.com/agentransack/), a very useful
+Windows application by Mythicsoft. It will be maintained until the original author decides to
+release their own true version. Ransack is an independent project: it is not affiliated with or
+endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 
-- **File name**: matches part of the name. With `*` or `?` it must match the whole name.
-  `.*` switches to a regular expression.
-- **Containing text**: a literal string, or a regular expression with `.*`. Matched line by line.
-- **Aa** lit means the match is case sensitive.
-- Text files (UTF-8, UTF-16 with BOM, Latin-1), PDF, DOCX, XLSX, PPTX, ODT, ODS and ODP are
-  searched. Other binary files are skipped, including legacy `.doc` and `.xls`.
-- **Archives** also searches inside zip, jar, tar, tar.gz and tgz, one level deep.
-- Size units are binary (1 KB = 1024 bytes). Both chosen dates are included.
-- Hidden files are searched. Symlinks are not followed. `/proc`, `/sys` and `/dev` are skipped
-  unless you start inside them.
-- A run stops at 100,000 results.
+![Ransack searching a drive for "invoice": the matching files, one damaged spreadsheet in red, and the matching lines highlighted](docs/screenshot.png)
 
-Double-click a result (or press Enter) to open it. Right-click for more actions.
+## Features
 
-## Building
+### Searching
+
+- **By name and by contents, together.** Fill in either field, or both to narrow the results.
+- **Plain text, wildcards, boolean or regular expressions.** Boolean takes `AND`, `OR`, `NOT`,
+  parentheses and `"quoted phrases"`.
+- **Binary files too**: find the text inside programs and other binaries, or search any file for
+  raw bytes, written like `x1BFFDB`.
+- **Case-insensitive by default**, set separately for names and contents with the **Aa** buttons.
+- **Documents and archives.** Reads text files, PDF, DOCX, XLSX, PPTX, ODT, ODS and ODP, and
+  optionally searches inside zip, jar, 7z, rar and tar files (plain, gz, xz, bz2 and zst), including archives inside archives.
+- **Filters** by size, modified, created and last access dates, owner, group and permissions.
+- **Several folders at once.** Folders that overlap are searched once.
+- **Search within results**: narrow a search to the selected files, or to the whole result list.
+- **Uses every CPU thread**, several of them on a single large file, and only one on hard disks,
+  which are slower with many.
+- **Pause, resume and stop**, with live statistics while it runs.
+
+### Results
+
+- Columns for name, location, size, hits, type, modified, created and last access.
+- Sort by any column, drag columns to reorder them, and resize them.
+- Filter the list by one or more file types.
+- A **Hits** panel with the matching lines, highlighted.
+- Files inside archives are listed in blue.
+- Unreadable files and folders are listed in red, with the reason.
+- Select several files (Ctrl+click, Shift+click, Ctrl+A), open them, explore their folder or
+  copy their paths.
+
+![The drop-down on the Type column, with a checkbox for each file type found](docs/filter.png)
+
+### Desktop integration (KDE Plasma)
+
+- **Meta+Shift+F** opens Ransack.
+- **Search here with Ransack** in Dolphin's right-click menu.
+- Optionally takes KFind's place behind Dolphin's search button (Ctrl+Shift+F).
+- Follows your KDE colour scheme, or a light or dark theme of your choice.
+- Remembers your settings and recent searches.
+
+## Requirements
+
+- Linux, x86-64, with glibc 2.35 or newer.
+- A Wayland or X11 desktop session with OpenGL.
+- `xdg-desktop-portal` for the folder picker. Without it you can still type a path into
+  **Look in**.
+- `xdg-open` (from `xdg-utils`) to open files and folders.
+- KDE Plasma 6 for the hotkey and Dolphin integration. The app itself runs on other desktops.
+- To build: a current stable Rust toolchain (edition 2024). To package the AppImage: `podman`
+  and `curl`.
+
+## Installing
+
+### AppImage for KDE Plasma
+
+From the project folder, build the AppImage and install it for your user. No root is needed.
 
 ```sh
-cargo test
-cargo run --release -- /some/folder
-
-# AppImage in dist/ (glibc 2.35+), built in an Ubuntu 22.04 container.
-# Needs podman and curl; downloads appimagetool on first use.
-packaging/build-appimage.sh
+packaging/build-appimage.sh        # writes dist/Ransack-<version>-x86_64.AppImage
+packaging/install.sh               # app, hotkey, Dolphin entry, replaces KFind
 ```
+
+The app is copied to `~/Applications/Ransack-x86_64.AppImage` and added to the application menu.
+If the hotkey does not respond, log out and back in.
+
+```sh
+packaging/install.sh --keep-kfind  # leaves Dolphin's search button on KFind
+packaging/install.sh --uninstall
+```
+
+The AppImage is built in an Ubuntu 22.04 container so that it runs on older systems.
+`appimagetool` is downloaded on first use.
+
+### AppImage on other desktops
+
+```sh
+chmod +x Ransack-*-x86_64.AppImage
+./Ransack-*-x86_64.AppImage
+```
+
+On systems without FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+### From source
+
+```sh
+cargo install --path .   # installs ~/.cargo/bin/ransack
+```
+
+## Usage
+
+Start `ransack`, or `ransack PATH` to open it on a folder. `PATH` may also be a `file://` URL, or
+a file, which means its folder.
+
+1. Type part of a **File name**, some **Containing text**, or both.
+2. Choose where to **Look in**: type a path, pick a recent one, or use the folder button.
+3. Press **Start** or Enter.
+
+The arrows beside the fields list your recent entries.
+
+### Buttons
+
+| Button | Action |
+|--------|--------|
+| **Aa** | Lit: case is ignored |
+| Folder | Choose a folder. Ctrl+click adds another one |
+| Two folders | Lit: subfolders are searched too |
+| Sliders | Show or hide the advanced search options |
+
+Several folders in **Look in** are separated by `;`.
+
+### Working with results
+
+Click a result to see its matching lines, and double-click it to open it. Right-click for:
+
+- **Open**
+- **Explore here...**: opens the file's folder
+- **Shell here...**: opens a terminal in that folder (your KDE default terminal, or Konsole)
+- **Copy Path** and **Copy file name**
+- **Search Within selection**: the next searches look only at the selected files
+- **Search Within Result List**: the next searches look only at the files listed
+
+The cross next to **Look in** goes back to searching the folder.
+
+![Three files selected, with the right-click menu open](docs/menu.png)
+
+The arrow on the **Type** header picks which types are shown. This filter is not saved.
+
+| Key | Action |
+|-----|--------|
+| Up / Down | Move through the results (with Shift, extend the selection) |
+| Enter | Open the current result |
+| Ctrl+A | Select all results shown |
+
+### Search rules
+
+- A **File name** matches any part of the name. With `*` or `?` it must match the whole name.
+- A plain or regular expression search stops reading a text file at its first match, so its
+  **Hits** stay blank until you click it. Documents, archive members, binaries, UTF-16 files and
+  boolean or hex searches are read in full.
+- **Containing text** is matched line by line. A boolean expression is judged over the whole
+  file, and words side by side mean `AND`. Its operators are written in upper case.
+- Text files may be UTF-8, UTF-16 with BOM or Latin-1. Files with a zero byte near the start are
+  binary: they are skipped unless **Binaries** is on, and `.doc` and `.xls` are among them.
+- With **Binaries** on, the text in binary files is found in runs of at least four printable
+  characters, either single-byte or UTF-16LE (common in Windows programs). Results show the byte
+  offset. This is slower than searching text files.
+- A **Hex** search is `x` followed by byte pairs with no spaces, such as `x1BFFDB`. It reads every file
+  as it is, whatever **Binaries** and **Documents** say, and ignores **Aa**. With **Archives** on
+  it also reads their members.
+- Archives inside archives are opened too, up to 16 deep. An inner archive is unpacked to
+  memory, or above 32 MB to a temporary file in `TMPDIR` (or `/var/tmp`), up to the **Unpack limit** (4 GB unless changed). Password-protected files are shown in red. Members have no creation or last access time, so
+  those filters leave them out. Zip members have no owner or group either.
+- Split archives are read as one: `name.part1.rar`, `.part2.rar`...; `name.rar`, `.r00`...; and
+  `name.7z.001`, `name.zip.001`, `name.tar.gz.001`... Results are listed under the first volume,
+  and a missing volume shows in red. Sets stored inside another archive and WinZip's `.z01` sets
+  are not joined.
+- Hidden files are searched. Symlinks are not followed. `/proc`, `/sys` and `/dev` are skipped
+  unless you start inside them.
+- Size units are binary (1 KB = 1024 bytes). Both chosen dates are included.
+- Last access is only as accurate as the filesystem: Linux by default updates it at most about
+  once a day. Ransack avoids changing it on files you own.
+- The hard disk check follows the folders you choose, not other disks mounted inside them.
+- There is no limit on the number of results. Every one is held in memory, with up to 200
+  matching lines each, so a very broad search can use a lot of it.
+
+## Configuration
+
+The sliders button opens the advanced options:
+
+| Option | Values | Default |
+|--------|--------|---------|
+| File name syntax | Plain and wildcards, boolean, regular expression | Plain |
+| Content syntax | Plain, boolean, regular expression, hex | Plain |
+| Documents | Search inside PDF and office files | On |
+| Binaries | Find text inside binary files | Off |
+| Archives | Search inside archives | Off |
+| Unpack limit | Largest file unpacked from an archive to be searched (an archive inside an archive, or a file in a solid or split RAR), in KB, MB, GB or TB | 4 GB |
+| Minimum and maximum size | A number, in bytes, KB, MB or GB | None |
+| Modified, created, last access | From and to dates | None |
+| Owner, group | A name or a numeric id | Any |
+| Permissions | `644` or `rw-r--r--`: exactly, all of these bits, or any of them | Any |
+| Theme | Auto (follows KDE), light, dark | Auto |
+| History length | 0 to 100 recent entries per field | 10 |
+
+![The advanced options: name and content syntax, documents, binaries and archives, theme, history, date ranges, size, owner, group and permissions](docs/advanced.png)
+
+For example, `111` with "any of" finds executable files.
+
+Settings, column order and widths, and recent searches are saved to
+`~/.config/ransack/settings.json`. Delete that file to go back to the defaults.
+
+## Contributing
+
+Ideas, suggestions and bug reports are welcome: please open an issue. Pull requests are welcome
+too; for anything bigger than a small fix, please open an issue first.
+
+Before sending a change, make sure these pass:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Support & Donations
+
+Find Ransack useful? If you'd like to support development, feel free to
+[buy me a coffee or a slice of pizza](https://paypal.me/akurczyn), we both know how much fuel
+they provide! ☕🍕
+
+Ransack is developed with the help of AI coding tools; every change is
+reviewed by the maintainer.
+
+## License
+
+Copyright (C) 2026 Alejandro Kurczyn
+
+Ransack is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, version 3 of the License
+only. See [LICENSE](LICENSE).

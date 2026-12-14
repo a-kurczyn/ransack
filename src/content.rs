@@ -4,8 +4,11 @@ use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read};
 
 use encoding_rs_io::DecodeReaderBytesBuilder;
+use memchr::{memchr_iter, memrchr};
 
 use crate::matcher::Matcher;
+
+pub mod split;
 
 /// Lines longer than this are matched in overlapping pieces.
 const MAX_SEGMENT: usize = 1 << 20;
@@ -17,7 +20,9 @@ const SNIFF: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
+    /// Line number, or the byte offset when `at_offset` is set.
     pub number: u64,
+    pub at_offset: bool,
     pub text: String,
     /// Byte ranges of the matches inside `text`.
     pub ranges: Vec<(usize, usize)>,
@@ -27,21 +32,65 @@ pub struct Line {
 pub struct Matches {
     pub hits: u64,
     pub lines: Vec<Line>,
+    /// Set when the scan stopped as soon as the file was known to match, so
+    /// the hits and lines are not complete.
+    pub partial: Option<Resume>,
 }
 
-/// Returns `None` for binary data. `keep_going` is polled during long reads;
+/// Where to take up a scan that stopped early. Nothing before it matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Resume {
+    /// Bytes into the file.
+    pub offset: u64,
+    /// Number of the line starting there, or zero at the start.
+    pub line: u64,
+}
+
+/// Returns `None` for binary data or when the matcher is not satisfied. `keep_going` is polled during long reads;
 /// when it returns false the scan ends with what it has.
 pub fn scan(
-    mut reader: impl Read,
+    reader: impl Read,
     matcher: &Matcher,
     keep_going: &dyn Fn() -> bool,
 ) -> io::Result<Option<Matches>> {
+    scan_with(reader, matcher, false, false, keep_going)
+}
+
+/// Goes on from where a scan of a text file stopped. The reader must be at
+/// `from.offset`.
+pub fn scan_rest(
+    reader: impl Read,
+    matcher: &Matcher,
+    from: Resume,
+    keep_going: &dyn Fn() -> bool,
+) -> io::Result<Option<Matches>> {
+    let reader = BufReader::with_capacity(CHUNK, reader);
+    scan_lines(reader, matcher, false, from, keep_going)
+}
+
+/// As [`scan`], but with `binaries` the text inside binary data is searched too,
+/// and with `first` the scan may end as soon as the file is known to match.
+pub fn scan_with(
+    mut reader: impl Read,
+    matcher: &Matcher,
+    binaries: bool,
+    first: bool,
+    keep_going: &dyn Fn() -> bool,
+) -> io::Result<Option<Matches>> {
+    let first = first && matcher.stops_early();
+    if let Some((regex, length)) = &matcher.bytes {
+        return scan_bytes(reader, regex, *length, keep_going);
+    }
     let mut head = Vec::with_capacity(SNIFF);
     (&mut reader).take(SNIFF as u64).read_to_end(&mut head)?;
 
     let utf16 = head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]);
     if !utf16 && head.contains(&0) {
-        return Ok(None);
+        return if binaries {
+            scan_strings(head.as_slice().chain(reader), matcher, keep_going)
+        } else {
+            Ok(None)
+        };
     }
     let skip = if head.starts_with(&[0xEF, 0xBB, 0xBF]) {
         3
@@ -52,31 +101,365 @@ pub fn scan(
 
     if utf16 {
         let decoded = DecodeReaderBytesBuilder::new().build(stream);
-        scan_lines(BufReader::new(decoded), matcher, keep_going).map(Some)
+        // Offsets in the decoded text are not offsets in the file.
+        let reader = BufReader::with_capacity(CHUNK, decoded);
+        scan_lines(reader, matcher, false, Resume::default(), keep_going)
     } else {
-        scan_lines(BufReader::new(stream), matcher, keep_going).map(Some)
+        let from = Resume {
+            offset: skip as u64,
+            line: 1,
+        };
+        let reader = BufReader::with_capacity(CHUNK, stream);
+        scan_lines(reader, matcher, first, from, keep_going)
+    }
+}
+
+/// Bytes read at a time when searching raw data.
+const CHUNK: usize = 64 << 10;
+/// Shortest run of printable characters taken as text in a binary file.
+const MIN_RUN: usize = 4;
+/// Bytes shown on each side of a byte match.
+const CONTEXT: usize = 8;
+
+/// Without a place to cut after this much, the data is decoded unfiltered.
+const MAX_BLOCK: usize = 4 << 20;
+
+fn printable(b: u8) -> bool {
+    b == b'\t' || (0x20..0x7F).contains(&b)
+}
+
+/// A byte that no run of single byte text continues through.
+fn breaks_text(b: u8) -> bool {
+    !printable(b) && b < 0x80
+}
+
+/// A run being collected, and where it started.
+#[derive(Default)]
+struct Run {
+    bytes: Vec<u8>,
+    start: u64,
+}
+
+impl Run {
+    fn push(&mut self, b: u8, at: u64) {
+        if self.bytes.is_empty() {
+            self.start = at;
+        }
+        self.bytes.push(b);
+    }
+}
+
+/// Collects the runs of printable text in binary data, as `strings` does:
+/// single bytes (UTF-8 or Latin-1) and UTF-16LE.
+struct Strings<'a> {
+    matcher: &'a Matcher,
+    found: Matches,
+    seen: Vec<bool>,
+    single: Run,
+    /// UTF-16LE text may start on an even or an odd offset.
+    wide: [Run; 2],
+    previous: u8,
+    /// Offset of the next byte.
+    at: u64,
+}
+
+impl Strings<'_> {
+    fn feed(&mut self, data: &[u8]) {
+        for &b in data {
+            let at = self.at;
+            if !breaks_text(b) {
+                self.single.push(b, at);
+                if self.single.bytes.len() >= MAX_SEGMENT {
+                    self.flush(0);
+                }
+            } else if !self.single.bytes.is_empty() {
+                self.flush(0);
+            }
+            if at > 0 {
+                let parity = (at % 2) as usize;
+                if b == 0 && printable(self.previous) {
+                    self.wide[parity].push(self.previous, at - 1);
+                    if self.wide[parity].bytes.len() >= MAX_SEGMENT {
+                        self.flush(1 + parity);
+                    }
+                } else if !self.wide[parity].bytes.is_empty() {
+                    self.flush(1 + parity);
+                }
+            }
+            self.previous = b;
+            self.at += 1;
+        }
+    }
+
+    /// Matches and empties one run: 0 for single bytes, 1 and 2 for wide.
+    fn flush(&mut self, which: usize) {
+        let run = match which {
+            0 => &mut self.single,
+            n => &mut self.wide[n - 1],
+        };
+        if run.bytes.len() >= MIN_RUN {
+            let before = self.found.lines.len();
+            let text = decode(&run.bytes);
+            let (matcher, seen, found) = (self.matcher, &mut self.seen, &mut self.found);
+            match_piece(&text, usize::MAX, run.start, matcher, seen, found);
+            for line in &mut found.lines[before..] {
+                line.at_offset = true;
+            }
+        }
+        run.bytes.clear();
+    }
+
+    fn flush_all(&mut self) {
+        for which in 0..3 {
+            self.flush(which);
+        }
+        self.previous = 0;
+    }
+}
+
+/// Searches the text in binary data. It is cut into blocks that no text runs
+/// across, and only the blocks that hold a term's bytes are decoded.
+fn scan_strings(
+    mut reader: impl Read,
+    matcher: &Matcher,
+    keep_going: &dyn Fn() -> bool,
+) -> io::Result<Option<Matches>> {
+    let part = strings_part(&mut reader, matcher, 0, keep_going)?;
+    Ok(part.finish(matcher))
+}
+
+fn strings_part(
+    mut reader: impl Read,
+    matcher: &Matcher,
+    start: u64,
+    keep_going: &dyn Fn() -> bool,
+) -> io::Result<Part> {
+    let mut strings = Strings {
+        matcher,
+        found: Matches::default(),
+        seen: vec![false; matcher.terms.len()],
+        single: Run::default(),
+        wide: Default::default(),
+        previous: 0,
+        at: start,
+    };
+    let filter = matcher.raw.as_ref();
+    // Set while going through a stretch with no place to cut it.
+    let mut uncut = false;
+    let mut buf = Vec::new();
+    loop {
+        let end = (&mut reader).take(CHUNK as u64).read_to_end(&mut buf)? == 0;
+        if let (Some(wanted), false) = (filter, uncut) {
+            // Two breaking bytes in a row end text of either width.
+            let cut = if end {
+                Some(buf.len())
+            } else {
+                buf.windows(2)
+                    .rposition(|w| breaks_text(w[0]) && breaks_text(w[1]))
+                    .map(|i| i + 2)
+            };
+            match cut {
+                Some(cut) => {
+                    if wanted.is_match(&buf[..cut]) {
+                        strings.feed(&buf[..cut]);
+                        strings.flush_all();
+                    } else {
+                        strings.at += cut as u64;
+                    }
+                    buf.drain(..cut);
+                }
+                None if buf.len() >= MAX_BLOCK => uncut = true,
+                None => {}
+            }
+        }
+        if filter.is_none() {
+            strings.feed(&buf);
+            buf.clear();
+        } else if uncut {
+            // Decode up to the next place to cut, then skip again. The last
+            // byte stays, as it may be half of such a place.
+            let cut = buf
+                .windows(2)
+                .position(|w| breaks_text(w[0]) && breaks_text(w[1]))
+                .map(|i| i + 2);
+            let upto = match cut {
+                Some(cut) => cut,
+                None if end => buf.len(),
+                None => buf.len().saturating_sub(1),
+            };
+            strings.feed(&buf[..upto]);
+            buf.drain(..upto);
+            if cut.is_some() {
+                strings.flush_all();
+                uncut = false;
+            }
+        }
+        if end || !keep_going() {
+            break;
+        }
+    }
+    strings.flush_all();
+    Ok(Part {
+        found: strings.found,
+        seen: strings.seen,
+        next_line: 0,
+    })
+}
+
+/// Finds a byte sequence in any data.
+fn scan_bytes(
+    mut reader: impl Read,
+    regex: &regex::bytes::Regex,
+    length: usize,
+    keep_going: &dyn Fn() -> bool,
+) -> io::Result<Option<Matches>> {
+    let mut found = Matches::default();
+    let mut buf: Vec<u8> = Vec::new();
+    // Offset of `buf[0]` in the data, and where the next match may start.
+    let (mut base, mut next) = (0u64, 0u64);
+    loop {
+        let read = (&mut reader).take(CHUNK as u64).read_to_end(&mut buf)?;
+        let end = read == 0;
+        // A match cut off by the end of the buffer is left for the next round.
+        let limit = if end {
+            buf.len()
+        } else {
+            buf.len().saturating_sub(length - 1)
+        };
+        let from = (next.saturating_sub(base) as usize).min(buf.len());
+        for m in regex.find_iter(&buf[from..]) {
+            let start = from + m.start();
+            if start >= limit {
+                break;
+            }
+            next = base + (start + length) as u64;
+            found.hits += 1;
+            if found.lines.len() < MAX_LINES {
+                found.lines.push(dump(&buf, base, start, length));
+            }
+        }
+        if end || !keep_going() {
+            break;
+        }
+        // Keep enough to finish a cut-off match and to show what precedes it.
+        let keep = buf.len().min(length - 1 + CONTEXT);
+        let drop = buf.len() - keep;
+        buf.drain(..drop);
+        base += drop as u64;
+    }
+    Ok((found.hits > 0).then_some(found))
+}
+
+/// The matched bytes and their neighbours, in hex.
+fn dump(buf: &[u8], base: u64, start: usize, length: usize) -> Line {
+    let from = start.saturating_sub(CONTEXT);
+    // Long patterns are cut to keep the line readable.
+    let shown = length.min(SNIPPET / 3);
+    let to = (start + shown + CONTEXT).min(buf.len());
+    let bytes: Vec<_> = buf[from..to].iter().map(|b| format!("{b:02X}")).collect();
+    let first = (start - from) * 3;
+    Line {
+        number: base + start as u64,
+        at_offset: true,
+        text: bytes.join(" "),
+        ranges: vec![(first, first + shown * 3 - 1)],
     }
 }
 
 fn scan_lines(
+    reader: impl BufRead,
+    matcher: &Matcher,
+    first: bool,
+    from: Resume,
+    keep_going: &dyn Fn() -> bool,
+) -> io::Result<Option<Matches>> {
+    let part = lines_part(reader, matcher, first, from, keep_going)?;
+    Ok(part.finish(matcher))
+}
+
+/// What one stretch of a file held.
+struct Part {
+    found: Matches,
+    seen: Vec<bool>,
+    /// Number of the line after the stretch.
+    next_line: u64,
+}
+
+impl Part {
+    fn finish(self, matcher: &Matcher) -> Option<Matches> {
+        if self.found.partial.is_some() {
+            return Some(self.found);
+        }
+        matcher.satisfied(&self.seen).then_some(self.found)
+    }
+}
+
+fn lines_part(
     mut reader: impl BufRead,
     matcher: &Matcher,
+    first: bool,
+    from: Resume,
     keep_going: &dyn Fn() -> bool,
-) -> io::Result<Matches> {
+) -> io::Result<Part> {
     let mut found = Matches::default();
+    let mut seen = vec![false; matcher.terms.len()];
     let mut buf = Vec::new();
-    let mut number = 1u64;
+    let mut number = from.line.max(1);
+    // Where the reader is, and where the first matching line starts.
+    let mut offset = from.offset;
+    let mut line_start = offset;
+    let mut hit = None;
     let mut iterations = 0u32;
+    // Bytes of a block that holds a match, still to be gone through by line.
+    let mut by_line = 0;
     loop {
         iterations = iterations.wrapping_add(1);
         if iterations.is_multiple_of(512) && !keep_going() {
             break;
+        }
+        // Most lines match nothing. With plain terms a whole block of them can
+        // be ruled out at once.
+        if matcher.literal && buf.is_empty() && by_line == 0 {
+            let chunk = reader.fill_buf()?;
+            if let Some(last) = memrchr(b'\n', chunk) {
+                let block = &chunk[..=last];
+                if let Some(filter) = &matcher.lines {
+                    // Jump to the line of the next match, if there is one.
+                    let found = filter.find(block);
+                    let skip = match &found {
+                        Some(m) => memrchr(b'\n', &block[..m.start()]).map_or(0, |at| at + 1),
+                        None => block.len(),
+                    };
+                    let none = found.is_none();
+                    number += memchr_iter(b'\n', &block[..skip]).count() as u64;
+                    reader.consume(skip);
+                    offset += skip as u64;
+                    if none {
+                        continue;
+                    }
+                } else if std::str::from_utf8(block)
+                    .is_ok_and(|text| !matcher.terms.iter().any(|t| t.is_match(text)))
+                {
+                    number += memchr_iter(b'\n', block).count() as u64;
+                    reader.consume(last + 1);
+                    offset += last as u64 + 1;
+                    continue;
+                } else {
+                    by_line = last + 1;
+                }
+            }
+        }
+        if buf.is_empty() {
+            line_start = offset;
         }
         let room = (MAX_SEGMENT - buf.len()) as u64;
         let read = (&mut reader).take(room).read_until(b'\n', &mut buf)?;
         if buf.is_empty() {
             break;
         }
+        by_line = by_line.saturating_sub(read);
+        offset += read as u64;
+        let line = number;
         let complete = buf.ends_with(b"\n") || read == 0 || buf.len() < MAX_SEGMENT;
         if complete {
             let mut end = buf.len();
@@ -88,6 +471,7 @@ fn scan_lines(
                 usize::MAX,
                 number,
                 matcher,
+                &mut seen,
                 &mut found,
             );
             buf.clear();
@@ -112,14 +496,34 @@ fn scan_lines(
                     .0
                     .len(),
             };
-            match_piece(&text, limit, number, matcher, &mut found);
+            match_piece(&text, limit, number, matcher, &mut seen, &mut found);
             buf.drain(..keep);
             if !keep_going() {
                 break;
             }
         }
+        if first && !found.lines.is_empty() {
+            let at = *hit.get_or_insert(Resume {
+                offset: line_start,
+                line,
+            });
+            if matcher.satisfied(&seen) {
+                return Ok(Part {
+                    found: Matches {
+                        partial: Some(at),
+                        ..Matches::default()
+                    },
+                    seen,
+                    next_line: number,
+                });
+            }
+        }
     }
-    Ok(found)
+    Ok(Part {
+        found,
+        seen,
+        next_line: number,
+    })
 }
 
 /// UTF-8 when valid, otherwise Windows-1252 (covers Latin-1 files).
@@ -134,18 +538,45 @@ fn decode(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
-fn match_piece(text: &str, limit: usize, number: u64, matcher: &Matcher, found: &mut Matches) {
-    let mut ranges = Vec::new();
-    for m in matcher.0.find_iter(text).take_while(|m| m.start() < limit) {
-        found.hits += 1;
-        if ranges.len() < 32 {
-            ranges.push((m.start(), m.end()));
+fn match_piece(
+    text: &str,
+    limit: usize,
+    number: u64,
+    matcher: &Matcher,
+    seen: &mut [bool],
+    found: &mut Matches,
+) {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (i, term) in matcher.terms.iter().enumerate() {
+        seen[i] = seen[i] || term.is_match(text);
+        // Excluded terms only matter for whether the file qualifies.
+        if !matcher.wanted[i] || !seen[i] {
+            continue;
+        }
+        for (n, m) in term
+            .find_iter(text)
+            .take_while(|m| m.start() < limit)
+            .enumerate()
+        {
+            found.hits += 1;
+            if n < 32 {
+                ranges.push((m.start(), m.end()));
+            }
         }
     }
     if !ranges.is_empty()
         && found.lines.len() < MAX_LINES
         && found.lines.last().is_none_or(|l| l.number != number)
     {
+        // Highlights from different terms may overlap.
+        ranges.sort_unstable();
+        ranges.dedup_by(|next, kept| {
+            let overlaps = next.0 < kept.1;
+            if overlaps {
+                kept.1 = kept.1.max(next.1);
+            }
+            overlaps
+        });
         found.lines.push(snippet(text, &ranges, number));
     }
 }
@@ -167,6 +598,7 @@ fn snippet(text: &str, ranges: &[(usize, usize)], number: u64) -> Line {
         .collect();
     Line {
         number,
+        at_offset: false,
         text: text[start..end].to_owned(),
         ranges,
     }
@@ -175,9 +607,10 @@ fn snippet(text: &str, ranges: &[(usize, usize)], number: u64) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matcher::Syntax;
 
     fn run(data: &[u8], pattern: &str) -> Option<Matches> {
-        let m = Matcher::content(pattern, false, false).unwrap();
+        let m = Matcher::content(pattern, false, Syntax::Plain).unwrap();
         scan(data, &m, &|| true).unwrap()
     }
 
@@ -188,6 +621,83 @@ mod tests {
         let numbers: Vec<_> = found.lines.iter().map(|l| l.number).collect();
         assert_eq!(numbers, [1, 2, 4]);
         assert_eq!(found.lines[1].ranges, [(4, 7), (8, 11)]);
+    }
+
+    #[test]
+    fn lines_are_numbered_across_blocks_that_are_skipped() {
+        let mut data = b"nothing here\r\n".repeat(20_000);
+        data.extend_from_slice(b"needle\r\n");
+        data.extend(b"nothing here\n".repeat(20_000));
+        data.extend_from_slice(b"caf\xE9 needle\nneedle");
+        let found = run(&data, "needle").unwrap();
+        let numbers: Vec<_> = found.lines.iter().map(|l| l.number).collect();
+        assert_eq!(numbers, [20_001, 40_002, 40_003]);
+        assert_eq!(found.hits, 3);
+    }
+
+    /// Skipping blocks must not change what is found.
+    #[test]
+    fn filtered_binaries_give_the_same_results() {
+        let mut x = 7u32;
+        let mut noise = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let words: [Vec<u8>; 6] = [
+            b"a NeedLe here".to_vec(),
+            wide("wide needle text"),
+            "caf\u{e9} needle".into(),
+            b"caf\xE9 au lait".to_vec(),
+            wide("other"),
+            b"nee".to_vec(),
+        ];
+        let mut data = vec![0u8];
+        // Long enough for many blocks, with stretches that have no place to cut.
+        for round in 0..6000 {
+            match noise() % 4 {
+                0 => data.extend((0..noise() % 200).map(|_| noise() as u8)),
+                1 => data.extend(std::iter::repeat_n(b'x', (noise() % 300) as usize)),
+                2 => data.extend(std::iter::repeat_n(0, (noise() % 5) as usize)),
+                _ => data.extend(&words[round % words.len()]),
+            }
+        }
+        data.extend(std::iter::repeat_n(b'y', 2 * CHUNK));
+        data.extend(b" needle at the end");
+
+        for (pattern, fold, syntax) in [
+            ("needle", false, Syntax::Plain),
+            ("NEEDLE", true, Syntax::Plain),
+            ("caf\u{e9}", false, Syntax::Plain),
+            ("needle AND other", false, Syntax::Boolean),
+            ("NOT absent", false, Syntax::Boolean),
+            ("absent", true, Syntax::Plain),
+        ] {
+            let filtered = Matcher::content(pattern, fold, syntax).unwrap();
+            assert!(filtered.raw.is_some(), "{pattern}");
+            let mut plain = filtered.clone();
+            plain.raw = None;
+            let scan = |m: &Matcher| scan_with(&data[..], m, true, false, &|| true).unwrap();
+            let (a, b) = (scan(&filtered), scan(&plain));
+            let sum = |m: &Option<Matches>| {
+                m.as_ref().map(|m| {
+                    (
+                        m.hits,
+                        m.lines.len(),
+                        m.lines.iter().map(|l| l.number).take(8).collect::<Vec<_>>(),
+                    )
+                })
+            };
+            assert_eq!(sum(&a), sum(&b), "{pattern}");
+            let diff = a
+                .iter()
+                .flat_map(|m| &m.lines)
+                .zip(b.iter().flat_map(|m| &m.lines))
+                .find(|(x, y)| x != y);
+            assert_eq!(diff, None, "{pattern}");
+        }
     }
 
     #[test]
@@ -243,5 +753,88 @@ mod tests {
         data[MAX_SEGMENT - 50] = 0xF1;
         data.extend_from_slice(&[b'x'; 100]);
         assert_eq!(run(&data, "needle").unwrap().hits, 1);
+    }
+
+    #[test]
+    fn boolean_is_judged_over_the_whole_file() {
+        let check = |pattern: &str| {
+            let m = Matcher::content(pattern, false, Syntax::Boolean).unwrap();
+            scan(&b"alpha\nbeta\nalphabet"[..], &m, &|| true).unwrap()
+        };
+        assert_eq!(check("alpha AND beta").unwrap().hits, 3);
+        assert!(check("alpha AND gamma").is_none());
+        assert!(check("alpha NOT beta").is_none());
+        assert_eq!(check("NOT gamma").unwrap().hits, 0);
+        // Overlapping highlights are merged.
+        let found = check("alphabet OR bet").unwrap();
+        assert_eq!(found.lines.last().unwrap().ranges, [(0, 8)]);
+    }
+
+    fn hex(data: &[u8], pattern: &str) -> Option<Matches> {
+        let m = Matcher::content(pattern, true, Syntax::Hex).unwrap();
+        scan(data, &m, &|| true).unwrap()
+    }
+
+    #[test]
+    fn hex_patterns_need_the_x() {
+        let parse = |p| Matcher::content(p, false, Syntax::Hex);
+        assert!(parse("x1BFFDB").is_ok() && parse("X1bffdb").is_ok());
+        for bad in [
+            "1BFFDB", "x", "x1", "x1BF", "xZZ", "x1B FF", "x 1B", " x1B", "x1B ",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn hex_finds_bytes_in_any_data() {
+        let found = hex(b"\0\0\x1b\xff\xdb\0\n\x1b\xff\xdb", "x1BFFDB").unwrap();
+        assert_eq!(found.hits, 2);
+        let offsets: Vec<_> = found.lines.iter().map(|l| l.number).collect();
+        assert_eq!(offsets, [2, 7]);
+        let (from, to) = found.lines[0].ranges[0];
+        assert_eq!(&found.lines[0].text[from..to], "1B FF DB");
+        // Case never applies to bytes.
+        assert!(hex(b"a", "x41").is_none());
+        assert!(hex(b"", "x00").is_none());
+    }
+
+    #[test]
+    fn hex_counts_each_match_once_across_chunks() {
+        for at in [CHUNK - 3, CHUNK - 2, CHUNK - 1, CHUNK, 2 * CHUNK - 1] {
+            let mut data = vec![0; 3 * CHUNK];
+            data[at..at + 3].copy_from_slice(b"abc");
+            let found = hex(&data, "x616263").unwrap();
+            assert_eq!(found.hits, 1, "offset {at}");
+            assert_eq!(found.lines[0].number, at as u64, "offset {at}");
+        }
+        // Matches do not overlap, wherever the chunks fall.
+        assert_eq!(
+            hex(&vec![b'a'; CHUNK + 2], "x6161").unwrap().hits,
+            CHUNK as u64 / 2 + 1
+        );
+    }
+
+    #[test]
+    fn binaries_are_searched_for_text_when_asked() {
+        let find = |data: &[u8], pattern: &str| {
+            let m = Matcher::content(pattern, true, Syntax::Plain).unwrap();
+            scan_with(data, &m, true, false, &|| true).unwrap()
+        };
+        let mut data = b"\x7fELF\0\0\x01hello World\0\x02".to_vec();
+        for odd in [false, true] {
+            if odd != (data.len() % 2 == 1) {
+                data.push(1);
+            }
+            data.extend("Wide Text".encode_utf16().flat_map(u16::to_le_bytes));
+            data.push(0);
+        }
+        let found = find(&data, "world").unwrap();
+        assert_eq!((found.hits, found.lines[0].number), (1, 7));
+        assert!(found.lines[0].at_offset);
+        assert_eq!(find(&data, "wide text").unwrap().hits, 2);
+        assert!(find(&data, "absent").is_none());
+        // Runs shorter than four characters are noise.
+        assert!(find(b"\0abc\0", "abc").is_none());
     }
 }
