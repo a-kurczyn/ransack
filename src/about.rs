@@ -2,12 +2,32 @@
 
 use eframe::egui::{self, RichText};
 
+// Shown here rather than linked: the app cannot open web pages.
+const LICENCE: &str = include_str!("../LICENSE");
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Page {
+    #[default]
+    Summary,
+    Licence,
+    Notices,
+}
+
+impl Page {
+    /// The long text this page shows, if it is one of those.
+    fn text(self) -> Option<&'static str> {
+        match self {
+            Page::Summary => None,
+            Page::Licence => Some(LICENCE),
+            Page::Notices => Some(NOTICES),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct About {
-    /// Whether the third-party notices are shown in place of the summary.
-    notices: bool,
+    page: Page,
 }
 
 impl About {
@@ -15,14 +35,17 @@ impl About {
     pub fn show(&mut self, ctx: &egui::Context) -> bool {
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
-            ui.set_width(if self.notices { 640.0 } else { 380.0 });
+            let text = self.page.text();
+            ui.set_width(if text.is_some() { 640.0 } else { 380.0 });
             ui.heading(concat!("Ransack ", env!("CARGO_PKG_VERSION")));
             ui.label("Find files by name or contents.");
             ui.add_space(8.0);
-            if self.notices {
-                let lines: Vec<&str> = NOTICES.lines().collect();
+            if let Some(text) = text {
+                let lines: Vec<&str> = text.lines().collect();
                 let height = ui.text_style_height(&egui::TextStyle::Monospace);
                 egui::ScrollArea::both()
+                    // Each page starts at its own top.
+                    .id_salt(self.page as u8)
                     .max_height(360.0)
                     .auto_shrink(false)
                     .show_rows(ui, height, lines.len(), |ui, shown| {
@@ -35,20 +58,20 @@ impl About {
                     "Free software under the GNU General Public License, version 3 only. \
                      It comes with no warranty.",
                 );
-                ui.hyperlink_to(
-                    "Read the licence",
-                    "https://www.gnu.org/licenses/gpl-3.0.html",
-                );
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let other = if self.notices {
-                    "Back"
+                if text.is_some() {
+                    if ui.button("Back").clicked() {
+                        self.page = Page::Summary;
+                    }
                 } else {
-                    "Third-party notices"
-                };
-                if ui.button(other).clicked() {
-                    self.notices = !self.notices;
+                    if ui.button("Read the licence").clicked() {
+                        self.page = Page::Licence;
+                    }
+                    if ui.button("Third-party notices").clicked() {
+                        self.page = Page::Notices;
+                    }
                 }
                 close = ui.button("Close").clicked();
             });
@@ -126,4 +149,20 @@ pub fn syntax_help(ctx: &egui::Context) -> bool {
         close = ui.button("Close").clicked();
     });
     !(close || modal.should_close())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_licence_is_shown_in_the_app() {
+        assert!(
+            Page::Licence
+                .text()
+                .unwrap()
+                .contains("GNU GENERAL PUBLIC LICENSE")
+        );
+        assert!(Page::Summary.text().is_none());
+    }
 }
