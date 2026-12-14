@@ -8,6 +8,16 @@ COPY Cargo.toml Cargo.lock LICENSE THIRD-PARTY-NOTICES.txt ./
 COPY src src
 RUN cargo build --release --locked
 
-# Only the binary is exported to the host.
+# The X11 and Wayland libraries the window toolkit loads at run time, for
+# systems that lack one. Graphics drivers and glibc are left to the system.
+FROM docker.io/library/ubuntu:22.04 AS libs
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libwayland-client0 libwayland-egl1 libx11-6 libx11-xcb1 libxcursor1 libxi6 \
+    libxkbcommon-x11-0 libxkbcommon0 libxrender1
+COPY packaging/collect-libs.sh /collect-libs.sh
+RUN sh /collect-libs.sh /out
+
+# Only the binary, those libraries and their licences are exported to the host.
 FROM scratch
+COPY --from=libs /out /
 COPY --from=build /src/target/release/ransack /ransack

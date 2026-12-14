@@ -69,6 +69,8 @@ if without:
     out += ["", "The Apache License 2.0 appears below, with other packages."]
 for text, users in sorted(texts.items(), key=lambda item: item[1][0]):
     out += ["", rule, *users, rule, "", text]
+# Written from the copyright files that build-appimage.sh puts in target/portable.
+out += ["", rule, "", pathlib.Path("packaging/library-notices.txt").read_text().strip()]
 pathlib.Path("THIRD-PARTY-NOTICES.txt").write_text("\n".join(out) + "\n")
 print(f"{len(packages)} packages, {len(texts)} texts, {len(without)} without a licence file")
 for p in without:

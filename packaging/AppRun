@@ -1,0 +1,22 @@
+#!/bin/sh
+# Starts Ransack, adding the shipped copy of each library the system lacks.
+here=$(dirname "$(readlink -f "$0")")
+cached=$({ /sbin/ldconfig -p || ldconfig -p; } 2>/dev/null | grep x86-64)
+
+present() {
+    case $cached in *"$1 "*) return 0 ;; esac
+    for at in /usr/lib/x86_64-linux-gnu /usr/lib64 /lib/x86_64-linux-gnu /lib64; do
+        [ -e "$at/$1" ] && return 0
+    done
+    return 1
+}
+
+extra=
+for dir in "$here"/usr/lib/*; do
+    present "${dir##*/}" || extra=${extra:+$extra:}$dir
+done
+# The system's own copies are never overridden.
+if [ -n "$extra" ]; then
+    export LD_LIBRARY_PATH="$extra${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+exec "$here/usr/bin/ransack" "$@"

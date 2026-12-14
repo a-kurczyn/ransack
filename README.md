@@ -79,6 +79,9 @@ chmod +x Ransack-*-x86_64.AppImage
 
 On systems without FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
+The X11 and Wayland libraries it needs are inside, and are used only where the system has none.
+OpenGL and glibc come from the system.
+
 On GNOME and other desktops the app runs, but the hotkey and file manager integration are KDE
 only, and GNOME has had little testing.
 
