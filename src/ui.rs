@@ -368,6 +368,10 @@ pub struct App {
     /// hits and lines.
     query: Option<Query>,
     detail: Option<(usize, Handle)>,
+    /// The fields that take typing, in the order Tab goes through them, and a
+    /// Tab press not yet acted on: 1 forwards, -1 back.
+    fields: Vec<egui::Id>,
+    tab_step: Option<isize>,
     rows: Vec<Row>,
     /// The rows shown, in display order: indexes into `rows`.
     order: Vec<usize>,
@@ -424,6 +428,8 @@ impl App {
             run: None,
             query: None,
             detail: None,
+            fields: Vec::new(),
+            tab_step: None,
             rows: Vec::new(),
             order: Vec::new(),
             types: BTreeSet::new(),
@@ -688,6 +694,8 @@ impl App {
         let (mut pause, mut stop, mut browse) = (false, false, false);
         let focus_name = std::mem::take(&mut self.first_frame);
         let active = self.advanced_count();
+        let fields = &mut self.fields;
+        fields.clear();
         let typed = &mut self.typed;
         let settings = &mut self.settings;
 
@@ -742,6 +750,7 @@ impl App {
                 if focus_name {
                     response.request_focus();
                 }
+                fields.push(response.id);
                 submit(&response, ui);
                 if let Some(value) = chosen {
                     typed.name = value;
@@ -767,6 +776,7 @@ impl App {
                     match_case(ui, &mut any_case);
                 });
                 settings.text_any_case = any_case;
+                fields.push(response.id);
                 submit(&response, ui);
                 if let Some(value) = chosen {
                     typed.text = value;
@@ -815,6 +825,9 @@ impl App {
                         ui.weak(format!("{active} set"));
                     }
                 });
+                if scoped.is_none() {
+                    fields.push(response.id);
+                }
                 submit(&response, ui);
                 // Picking a folder from the history also leaves the selection.
                 if unscope || chosen.is_some() {
@@ -855,7 +868,7 @@ impl App {
         );
         section.set_open(settings.advanced_open);
         section.show_body_unindented(ui, |ui| {
-            if advanced(ui, settings) {
+            if advanced(ui, settings, fields) {
                 start.set(true);
             }
         });
@@ -1575,14 +1588,14 @@ fn type_menu(ui: &mut egui::Ui, kinds: &BTreeSet<String>, types: &mut BTreeSet<S
 }
 
 /// Returns true when Enter was pressed in one of its fields.
-fn advanced(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
+fn advanced(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>) -> bool {
     let mut enter = false;
     ui.add_space(6.0);
     ui.group(|ui| {
         ui.set_width(ui.available_width());
         let wide = ui.available_width() >= 1180.0;
         ui.horizontal_top(|ui| {
-            syntax_grid(ui, settings);
+            syntax_grid(ui, settings, fields);
             ui.add_space(24.0);
             egui::Grid::new("dates")
                 .num_columns(5)
@@ -1594,18 +1607,18 @@ fn advanced(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
                 });
             if wide {
                 ui.add_space(24.0);
-                enter |= attribute_grid(ui, settings);
+                enter |= attribute_grid(ui, settings, fields);
             }
         });
         if !wide {
             ui.add_space(6.0);
-            enter |= attribute_grid(ui, settings);
+            enter |= attribute_grid(ui, settings, fields);
         }
     });
     enter
 }
 
-fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
+fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>) {
     egui::Grid::new("syntax")
         .num_columns(2)
         .spacing([8.0, 6.0])
@@ -1648,24 +1661,28 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.label("History:");
             ui.horizontal(|ui| {
                 ui.label("remember the last");
-                ui.add(egui::DragValue::new(&mut settings.history_limit).range(0..=MAX_HISTORY));
+                let limit =
+                    egui::DragValue::new(&mut settings.history_limit).range(0..=MAX_HISTORY);
+                fields.push(ui.add(limit).id);
                 ui.label("searches");
             });
             ui.end_row();
             ui.label("Unpack limit:");
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut settings.unpack_limit)
-                        .range(1..=MAX_UNPACK)
-                        // Only a whole number counts, and only once typed out:
-                        // "8 TB" must not end up as 8.
-                        .custom_parser(|text| text.trim().parse::<u64>().ok().map(|n| n as f64))
-                        .update_while_editing(false),
-                )
-                .on_hover_text(
-                    "Largest archive inside an archive, or file in a solid or split RAR, \
+                let limit = ui
+                    .add(
+                        egui::DragValue::new(&mut settings.unpack_limit)
+                            .range(1..=MAX_UNPACK)
+                            // Only a whole number counts, and only once typed out:
+                            // "8 TB" must not end up as 8.
+                            .custom_parser(|text| text.trim().parse::<u64>().ok().map(|n| n as f64))
+                            .update_while_editing(false),
+                    )
+                    .on_hover_text(
+                        "Largest archive inside an archive, or file in a solid or split RAR, \
                      that is unpacked to be searched. Large ones are written to /var/tmp.",
-                );
+                    );
+                fields.push(limit.id);
                 let unit = &mut settings.unpack_unit;
                 *unit = (*unit).min(UNPACK_UNITS.len() - 1);
                 egui::ComboBox::from_id_salt("unpack unit")
@@ -1683,13 +1700,14 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
 }
 
 /// Size, ownership and permissions.
-fn attribute_grid(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
+fn attribute_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>) -> bool {
     let mut enter = false;
     let mut field = |ui: &mut egui::Ui, value: &mut String, width: f32, hint: &str| {
         let edit = TextEdit::singleline(value)
             .desired_width(width)
             .hint_text(hint);
         let response = ui.add_sized([width, 20.0], edit);
+        fields.push(response.id);
         enter |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     };
     egui::Grid::new("attributes")
@@ -1773,7 +1791,40 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// The field Tab goes to from `focused`: the next or previous one, around the
+/// ends, and the first or last from anywhere else.
+fn next_field(fields: &[egui::Id], focused: Option<egui::Id>, step: isize) -> Option<egui::Id> {
+    let count = fields.len() as isize;
+    if count == 0 {
+        return None;
+    }
+    let next = match fields.iter().position(|&id| Some(id) == focused) {
+        Some(at) => (at as isize + step).rem_euclid(count),
+        None if step > 0 => 0,
+        None => count - 1,
+    };
+    Some(fields[next as usize])
+}
+
 impl eframe::App for App {
+    /// Takes Tab away from egui, which would stop at every button.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        input.events.retain(|event| match event {
+            egui::Event::Key {
+                key: Key::Tab,
+                pressed,
+                modifiers,
+                ..
+            } if !modifiers.ctrl && !modifiers.alt => {
+                if *pressed {
+                    self.tab_step = Some(if modifiers.shift { -1 } else { 1 });
+                }
+                false
+            }
+            _ => true,
+        });
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.applied_theme != Some(self.settings.theme) {
             let theme = self.settings.theme;
@@ -1801,6 +1852,13 @@ impl eframe::App for App {
                 ui.take_available_space();
             });
         egui::CentralPanel::default().show(ui, |ui| self.table(ui));
+        if let Some(step) = self.tab_step.take() {
+            let focused = ui.ctx().memory(|m| m.focused());
+            if let Some(id) = next_field(&self.fields, focused, step) {
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1811,6 +1869,21 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_goes_round_the_fields() {
+        let ids = ["a", "b", "c"].map(egui::Id::unique);
+        let [a, b, c] = ids;
+        assert_eq!(next_field(&ids, Some(a), 1), Some(b));
+        assert_eq!(next_field(&ids, Some(c), 1), Some(a));
+        assert_eq!(next_field(&ids, Some(a), -1), Some(c));
+        assert_eq!(next_field(&ids, None, 1), Some(a));
+        assert_eq!(
+            next_field(&ids, Some(egui::Id::unique("button")), -1),
+            Some(c)
+        );
+        assert_eq!(next_field(&[], None, 1), None);
+    }
 
     #[test]
     fn terminal_is_read_from_the_general_section() {
