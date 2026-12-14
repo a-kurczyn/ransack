@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ransack
+Comment=Find files by name or contents
+Exec=ransack %f
+Icon=ransack
+Categories=Utility;FileTools;
+Terminal=false

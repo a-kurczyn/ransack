@@ -1,0 +1,29 @@
+[package]
+name = "ransack"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+egui_extras = { version = "0.38", default-features = false, features = ["datepicker"] }
+rfd = "0.18"
+regex = "1"
+ignore = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2"] }
+tar = "0.4"
+flate2 = "1"
+quick-xml = "0.42"
+pdf-extract = "0.12"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = "1"
+encoding_rs = "0.8"
+encoding_rs_io = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+# Tests write their own zip fixtures.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[profile.release]
+lto = "thin"
+strip = true

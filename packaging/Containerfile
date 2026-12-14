@@ -1,0 +1,13 @@
+# Built on an old distribution so the binary runs on older glibc (2.35+).
+FROM docker.io/library/ubuntu:22.04 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+RUN cargo build --release --locked
+
+# Only the binary is exported to the host.
+FROM scratch
+COPY --from=build /src/target/release/ransack /ransack
