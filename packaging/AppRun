@@ -11,9 +11,23 @@ present() {
     return 1
 }
 
+# Libraries built from one source share private data, so a shipped one crashes
+# beside the system's other one: if either is missing, both are taken from here.
+pairs='libxkbcommon.so.0 libxkbcommon-x11.so.0
+libX11.so.6 libX11-xcb.so.1'
+
+mates() {
+    echo "$pairs" | grep -wF -- "$1" || echo "$1"
+}
+
 extra=
 for dir in "$here"/usr/lib/*; do
-    present "${dir##*/}" || extra=${extra:+$extra:}$dir
+    for name in $(mates "${dir##*/}"); do
+        if ! present "$name"; then
+            extra=${extra:+$extra:}$dir
+            break
+        fi
+    done
 done
 # The system's own copies are never overridden.
 if [ -n "$extra" ]; then
