@@ -175,13 +175,13 @@ The arrows beside the fields list your recent entries.
 
 ### Buttons
 
-| Button | Action |
-|--------|--------|
-| **Aa** | Lit: case is ignored |
-| Folder | Choose a folder. Ctrl+click adds another one |
-| Two folders | Lit: subfolders are searched too |
-| Sliders | Show or hide the advanced search options |
-| Three lines | Main menu: settings, keyboard shortcuts, search syntax, check for updates, report a bug, about, quit |
+| Button | Name | Action |
+|:------:|------|--------|
+| <img src="docs/buttons/case.png" width="28" height="28" alt="Aa"> | Aa | Lit: case is ignored |
+| <img src="docs/buttons/folder.png" width="28" height="28" alt="Folder"> | Folder | Choose a folder. Ctrl+click adds another one |
+| <img src="docs/buttons/folders.png" width="28" height="28" alt="Two folders"> | Two folders | Lit: subfolders are searched too |
+| <img src="docs/buttons/sliders.png" width="28" height="28" alt="Sliders"> | Sliders | Show or hide the advanced search options |
+| <img src="docs/buttons/menu.png" width="28" height="28" alt="Three lines"> | Three lines | Main menu: settings, keyboard shortcuts, search syntax, check for updates, report a bug, about, quit |
 
 Several folders in **Look in** are separated by `;`.
 
