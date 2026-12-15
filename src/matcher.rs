@@ -2,6 +2,9 @@
 
 use regex::bytes::Regex as ByteRegex;
 use regex::{Regex, RegexBuilder};
+use regex_syntax::hir::{
+    Class, ClassBytes, ClassBytesRange, ClassUnicode, ClassUnicodeRange, Hir, HirKind, Look,
+};
 use serde::{Deserialize, Serialize};
 
 /// Longest boolean expression accepted, which also bounds parser recursion.
@@ -62,6 +65,8 @@ pub struct Matcher {
     pub(crate) raw: Option<ByteRegex>,
     /// Finds the next line worth decoding.
     pub(crate) lines: Option<ByteRegex>,
+    /// As `lines`, for a regular expression. Only for text that is valid UTF-8.
+    pub(crate) block: Option<ByteRegex>,
     boolean: bool,
     /// Per term: whether its matches should be counted and highlighted.
     pub(crate) wanted: Vec<bool>,
@@ -94,6 +99,9 @@ impl Matcher {
             Syntax::Boolean => line_filter(&boolean_terms(pattern)?, ignore_case),
             _ => None,
         };
+        if syntax == Syntax::Regex {
+            matcher.block = block_filter(pattern, ignore_case);
+        }
         matcher.raw = match syntax {
             Syntax::Plain => raw_filter(&[pattern.to_owned()], ignore_case),
             Syntax::Boolean => raw_filter(&boolean_terms(pattern)?, ignore_case),
@@ -124,6 +132,7 @@ impl Matcher {
             literal: false,
             raw: None,
             lines: None,
+            block: None,
             boolean: false,
             wanted: Vec::new(),
             expr: Expr::Term(0),
@@ -170,6 +179,7 @@ impl Matcher {
             literal: syntax != Syntax::Regex,
             raw: None,
             lines: None,
+            block: None,
             boolean: syntax == Syntax::Boolean,
             wanted,
             expr,
@@ -218,6 +228,52 @@ fn line_filter(terms: &[String], ignore_case: bool) -> Option<ByteRegex> {
         .case_insensitive(ignore_case)
         .build()
         .ok()
+}
+
+/// A regular expression that finds, in a block of whole UTF-8 lines, every line
+/// `pattern` matches on its own. It may stop at lines that turn out not to match.
+/// `None` when no such expression can be made, as with `\A` and `\z`.
+fn block_filter(pattern: &str, ignore_case: bool) -> Option<ByteRegex> {
+    let hir = regex_syntax::ParserBuilder::new()
+        .case_insensitive(ignore_case)
+        .multi_line(true)
+        .build()
+        .parse(pattern)
+        .ok()?;
+    let looks = hir.properties().look_set();
+    if looks.contains(Look::Start) || looks.contains(Look::End) {
+        return None;
+    }
+    ByteRegex::new(&within_a_line(hir).to_string()).ok()
+}
+
+/// The same expression, unable to match across a newline.
+fn within_a_line(hir: Hir) -> Hir {
+    match hir.into_kind() {
+        HirKind::Empty => Hir::empty(),
+        HirKind::Literal(literal) if literal.0.contains(&b'\n') => Hir::fail(),
+        HirKind::Literal(literal) => Hir::literal(literal.0),
+        HirKind::Class(Class::Unicode(mut class)) => {
+            class.difference(&ClassUnicode::new([ClassUnicodeRange::new('\n', '\n')]));
+            Hir::class(Class::Unicode(class))
+        }
+        HirKind::Class(Class::Bytes(mut class)) => {
+            class.difference(&ClassBytes::new([ClassBytesRange::new(b'\n', b'\n')]));
+            Hir::class(Class::Bytes(class))
+        }
+        // A line's text ends before its `\r\n`.
+        HirKind::Look(Look::EndLF) => Hir::look(Look::EndCRLF),
+        HirKind::Look(look) => Hir::look(look),
+        HirKind::Repetition(mut repetition) => {
+            repetition.sub = Box::new(within_a_line(*repetition.sub));
+            Hir::repetition(repetition)
+        }
+        HirKind::Capture(capture) => within_a_line(*capture.sub),
+        HirKind::Concat(parts) => Hir::concat(parts.into_iter().map(within_a_line).collect()),
+        HirKind::Alternation(parts) => {
+            Hir::alternation(parts.into_iter().map(within_a_line).collect())
+        }
+    }
 }
 
 /// One expression for every way the terms can appear among the bytes of a

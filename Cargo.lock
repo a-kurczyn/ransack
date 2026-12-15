@@ -2990,6 +2990,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "rars",
  "regex",
+ "regex-syntax",
  "rfd",
  "serde",
  "serde_json",

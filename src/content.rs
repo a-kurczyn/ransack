@@ -412,6 +412,8 @@ fn lines_part(
     let mut iterations = 0u32;
     // Bytes of a block that holds a match, still to be gone through by line.
     let mut by_line = 0;
+    // Bytes of whole lines ahead that are known to be valid UTF-8.
+    let mut valid = 0;
     loop {
         iterations = iterations.wrapping_add(1);
         if iterations.is_multiple_of(512) && !keep_going() {
@@ -449,6 +451,37 @@ fn lines_part(
                 }
             }
         }
+        // The same for a regular expression, which needs valid UTF-8 to see
+        // what it would see in the decoded line.
+        if let Some(filter) = &matcher.block
+            && buf.is_empty()
+        {
+            let chunk = reader.fill_buf()?;
+            if valid == 0
+                && let Some(last) = memrchr(b'\n', chunk)
+            {
+                let block = &chunk[..=last];
+                valid = match std::str::from_utf8(block) {
+                    Ok(_) => block.len(),
+                    Err(e) => memrchr(b'\n', &block[..e.valid_up_to()]).map_or(0, |at| at + 1),
+                };
+            }
+            if valid > 0 {
+                let block = &chunk[..valid];
+                let found = filter.find(block);
+                let skip = match &found {
+                    Some(m) => memrchr(b'\n', &block[..m.start()]).map_or(0, |at| at + 1),
+                    None => block.len(),
+                };
+                number += memchr_iter(b'\n', &block[..skip]).count() as u64;
+                reader.consume(skip);
+                offset += skip as u64;
+                valid -= skip;
+                if valid == 0 {
+                    continue;
+                }
+            }
+        }
         if buf.is_empty() {
             line_start = offset;
         }
@@ -458,6 +491,7 @@ fn lines_part(
             break;
         }
         by_line = by_line.saturating_sub(read);
+        valid = valid.saturating_sub(read);
         offset += read as u64;
         let line = number;
         let complete = buf.ends_with(b"\n") || read == 0 || buf.len() < MAX_SEGMENT;
@@ -612,6 +646,99 @@ mod tests {
     fn run(data: &[u8], pattern: &str) -> Option<Matches> {
         let m = Matcher::content(pattern, false, Syntax::Plain).unwrap();
         scan(data, &m, &|| true).unwrap()
+    }
+
+    /// Skipping to the lines a regular expression can match must find what
+    /// trying every line finds.
+    #[test]
+    fn regex_block_filter_gives_the_same_results() {
+        let pieces: &[&[u8]] = &[
+            b"",
+            b"foo",
+            b"  foo  ",
+            b"foobar",
+            b"bar foo",
+            b"FOO_SUSPEND",
+            b"x PM_SUSPEND y",
+            b"caf\xC3\xA9 foo",
+            b"caf\xE9 foo",
+            b"\xE9",
+            b"a\tb",
+            b"foo\r",
+            b"\r",
+            b"a\rb",
+            b"\xCE\xA9mega",
+            b"12345 67890",
+            b"end foo",
+            b"foo end",
+            b"nothing to see",
+        ];
+        let patterns = [
+            "foo",
+            "^foo",
+            "foo$",
+            "^$",
+            r"^\s*$",
+            r"\s+",
+            r"foo\s",
+            r"\sfoo",
+            r"foo\nbar",
+            r"\Afoo",
+            r"foo\z",
+            r"\bfoo\b",
+            r"\Bfoo",
+            r"[A-Z]+_SUSPEND",
+            r"\b(?:[A-Z]+_SUSPEND)\b",
+            r"[^x]+y",
+            r"a.b",
+            r"(?s)a.b",
+            r"\p{Greek}",
+            r"\w{5}\s+\w{5}",
+            "caf.",
+            r"\W",
+            "x*",
+            "foo|bar",
+            r"(?-m)^foo",
+            r"(?m)foo$",
+            "(?i)foo",
+            r"[\n]",
+            r"e\w",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize
+        };
+        for round in 0..60 {
+            let mut data = Vec::new();
+            for _ in 0..(1 + next() % 400) {
+                data.extend_from_slice(pieces[next() % pieces.len()]);
+                data.extend_from_slice(if next() % 4 == 0 { b"\r\n" } else { b"\n" });
+            }
+            if round % 2 == 0 {
+                data.pop();
+            }
+            for pattern in patterns {
+                for ignore_case in [false, true] {
+                    let fast = Matcher::content(pattern, ignore_case, Syntax::Regex).unwrap();
+                    let mut slow = fast.clone();
+                    slow.block = None;
+                    // Small buffers put block edges in awkward places.
+                    for capacity in [7, 64, CHUNK] {
+                        for first in [false, true] {
+                            let run = |m: &Matcher| {
+                                let reader = BufReader::with_capacity(capacity, data.as_slice());
+                                let from = Resume { offset: 0, line: 1 };
+                                scan_lines(reader, m, first, from, &|| true).unwrap()
+                            };
+                            assert_eq!(run(&fast), run(&slow), "{pattern} {ignore_case} {first}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

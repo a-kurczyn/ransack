@@ -9,6 +9,8 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 egui_extras = { version = "0.38", default-features = false, features = ["datepicker", "serde"] }
 rfd = "0.18"
 regex = "1"
+# To find the lines a regular expression can match. Already built in, for `regex`.
+regex-syntax = "0.8"
 memchr = "2"
 ignore = "0.4"
 nix = { version = "0.31", features = ["process", "signal", "user"] }
