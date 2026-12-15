@@ -1,5 +1,5 @@
 //! Look and feel shared with SpaceScan: KDE's colours when there is a colour
-//! scheme, the same rounding and spacing, square icon buttons and pill-shaped
+//! scheme, else light or dark as the desktop asks, the same rounding and spacing, square icon buttons and pill-shaped
 //! sort headers.
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Stroke, Vec2};
@@ -16,10 +16,49 @@ pub struct KdeColors {
     button_bg: Color32,
 }
 
-/// The colours from `~/.config/kdeglobals`, if it is there.
+/// The colours from `~/.config/kdeglobals`, if it is there. Other desktops
+/// may have the file left over, so theirs is not read.
 pub fn read_kde_colors() -> Option<KdeColors> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !may_be_kde(&desktop) {
+        return None;
+    }
     let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
     parse_kde_colors(&std::fs::read_to_string(home.join(".config/kdeglobals")).ok()?)
+}
+
+/// True for KDE, and when the desktop does not say what it is.
+fn may_be_kde(desktop: &str) -> bool {
+    desktop.is_empty() || desktop.split(':').any(|name| name == "KDE")
+}
+
+/// Whether the desktop asks for dark windows, from the settings portal that
+/// GNOME, KDE and others provide. None without an answer. It can be slow to
+/// come, so ask off the window thread.
+pub fn desktop_prefers_dark() -> Option<bool> {
+    let bus = zbus::blocking::Connection::session().ok()?;
+    let reply = bus
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            // Older than ReadOne, so every portal has it.
+            "Read",
+            &("org.freedesktop.appearance", "color-scheme"),
+        )
+        .ok()?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    asks_for_dark(&value)
+}
+
+/// Reads a `color-scheme` answer: 1 is dark, 2 light and 0 no preference,
+/// which GNOME shows as light. `Read` wraps it in a second variant.
+fn asks_for_dark(value: &zbus::zvariant::Value) -> Option<bool> {
+    match value {
+        zbus::zvariant::Value::Value(inner) => asks_for_dark(inner),
+        zbus::zvariant::Value::U32(scheme) => Some(*scheme == 1),
+        _ => None,
+    }
 }
 
 /// "r,g,b" as a colour.
@@ -81,13 +120,26 @@ fn is_light(c: Color32) -> bool {
     0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b()) > 0.5
 }
 
-/// Applies the colours for `choice`, then rounding, spacing and scroll bars.
-pub fn apply(ctx: &egui::Context, choice: ThemeChoice, kde: Option<&KdeColors>) {
-    ctx.set_theme(match choice {
-        ThemeChoice::Auto => egui::ThemePreference::System,
-        ThemeChoice::Light => egui::ThemePreference::Light,
+/// The theme for `choice`. Auto leaves it to KDE's colours where there are any,
+/// else follows the desktop: the toolkit cannot tell on Linux, and would show
+/// a dark window on a light desktop.
+fn preference(choice: ThemeChoice, kde: bool, desktop_dark: bool) -> egui::ThemePreference {
+    match choice {
+        ThemeChoice::Auto if kde => egui::ThemePreference::System,
+        ThemeChoice::Auto if desktop_dark => egui::ThemePreference::Dark,
+        ThemeChoice::Auto | ThemeChoice::Light => egui::ThemePreference::Light,
         ThemeChoice::Dark => egui::ThemePreference::Dark,
-    });
+    }
+}
+
+/// Applies the colours for `choice`, then rounding, spacing and scroll bars.
+pub fn apply(
+    ctx: &egui::Context,
+    choice: ThemeChoice,
+    kde: Option<&KdeColors>,
+    desktop_dark: bool,
+) {
+    ctx.set_theme(preference(choice, kde.is_some(), desktop_dark));
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
         ctx.set_visuals_of(theme, visuals(theme, choice, kde));
     }
@@ -419,5 +471,27 @@ mod tests {
         assert!(!light.dark_mode);
         assert_eq!(light.selection.bg_fill, Color32::from_rgb(86, 87, 245));
         assert!(parse_kde_colors("").is_none());
+    }
+
+    #[test]
+    fn without_kde_colours_auto_follows_the_desktop() {
+        use egui::ThemePreference::{Dark, Light, System};
+        assert_eq!(preference(ThemeChoice::Auto, false, false), Light);
+        assert_eq!(preference(ThemeChoice::Auto, false, true), Dark);
+        assert_eq!(preference(ThemeChoice::Auto, true, false), System);
+        assert_eq!(preference(ThemeChoice::Light, false, true), Light);
+        assert_eq!(preference(ThemeChoice::Dark, false, false), Dark);
+        assert!(may_be_kde("KDE") && may_be_kde(""));
+        assert!(!may_be_kde("ubuntu:GNOME"));
+    }
+
+    #[test]
+    fn portal_colour_scheme_is_read_through_its_wrapping() {
+        use zbus::zvariant::Value;
+        let wrapped = |n: u32| Value::Value(Box::new(Value::U32(n)));
+        assert_eq!(asks_for_dark(&wrapped(1)), Some(true));
+        assert_eq!(asks_for_dark(&wrapped(2)), Some(false));
+        assert_eq!(asks_for_dark(&Value::U32(0)), Some(false));
+        assert_eq!(asks_for_dark(&Value::from("dark")), None);
     }
 }

@@ -51,7 +51,8 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 - **Meta+Shift+F** opens Ransack.
 - **Search here with Ransack** in Dolphin's right-click menu.
 - Optionally takes KFind's place behind Dolphin's search button (Ctrl+Shift+F).
-- Follows your KDE colour scheme, or a light or dark theme of your choice.
+- Follows your KDE colour scheme, or a light or dark theme of your choice. On GNOME and other
+  desktops it follows the desktop's light or dark setting.
 - Remembers your settings and recent searches.
 
 ## Requirements
@@ -78,6 +79,14 @@ chmod +x Ransack-*-x86_64.AppImage
 ```
 
 On systems without FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+From version 1.0.1,
+[AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) can update it in place,
+downloading only what changed:
+
+```sh
+appimageupdatetool -O Ransack-x86_64.AppImage   # -O: keep the same file name
+```
 
 The X11 and Wayland libraries it needs are inside, and are used only where the system has none.
 OpenGL and glibc come from the system.
@@ -246,7 +255,7 @@ The sliders button opens the advanced options:
 | Modified, created, last access | From and to dates | None |
 | Owner, group | A name or a numeric id | Any |
 | Permissions | `644` or `rw-r--r--`: exactly, all of these bits, or any of them | Any |
-| Theme | Auto (follows KDE), light, dark | Auto |
+| Theme | Auto (KDE's colours, else the desktop's light or dark setting), light, dark | Auto |
 | History length | 0 to 100 recent entries per field | 10 |
 
 ![The advanced options: name and content syntax, documents, binaries and archives, theme, history, date ranges, size, owner, group and permissions](docs/advanced.png)

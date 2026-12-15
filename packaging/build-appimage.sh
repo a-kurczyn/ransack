@@ -26,5 +26,11 @@ cp packaging/ransack.desktop packaging/ransack.svg "$appdir/"
 ln -s ransack.svg "$appdir/.DirIcon"
 install -m755 packaging/AppRun "$appdir/AppRun"
 
-ARCH=x86_64 "$tool" --appimage-extract-and-run --no-appstream \
-    "$appdir" "dist/Ransack-$version-x86_64.AppImage"
+# Written into the AppImage so that AppImageUpdate can fetch only what changed
+# from the latest release. The .zsync file goes in the release beside it.
+update='gh-releases-zsync|a-kurczyn|ransack|latest|Ransack-*-x86_64.AppImage.zsync'
+# appimagetool leaves the .zsync file in the folder it is run from.
+root=$PWD
+(cd dist && ARCH=x86_64 "$root/$tool" --appimage-extract-and-run --no-appstream -u "$update" \
+    "$root/$appdir" "Ransack-$version-x86_64.AppImage")
+[ -f "dist/Ransack-$version-x86_64.AppImage.zsync" ] || { echo "No .zsync file was written." >&2; exit 1; }

@@ -420,6 +420,9 @@ pub struct App {
     controls_width: f32,
     kde_colors: Option<KdeColors>,
     applied_theme: Option<ThemeChoice>,
+    /// Whether the desktop asks for dark windows, and the answer still to come.
+    desktop_dark: bool,
+    desktop_answer: Option<Receiver<bool>>,
     run: Option<Run>,
     checking: Option<Checking>,
     /// Stopped before the search itself began.
@@ -465,8 +468,28 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(_cc: &eframe::CreationContext<'_>, root: Option<PathBuf>) -> Self {
-        Self::open(Settings::default_path(), root)
+    pub fn new(cc: &eframe::CreationContext<'_>, root: Option<PathBuf>) -> Self {
+        let mut app = Self::open(Settings::default_path(), root);
+        if app.kde_colors.is_none() {
+            app.ask_desktop(cc.egui_ctx.clone());
+        }
+        app
+    }
+
+    /// Asks whether to be dark. A quick answer is waited for, so that the
+    /// window does not change colour as it appears.
+    fn ask_desktop(&mut self, ctx: egui::Context) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            if let Some(dark) = style::desktop_prefers_dark() {
+                let _ = tx.send(dark);
+                ctx.request_repaint();
+            }
+        });
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(dark) => self.desktop_dark = dark,
+            Err(_) => self.desktop_answer = Some(rx),
+        }
     }
 
     fn open(settings_path: Option<PathBuf>, root: Option<PathBuf>) -> Self {
@@ -503,6 +526,8 @@ impl App {
             controls_width: 300.0,
             kde_colors: style::read_kde_colors(),
             applied_theme: None,
+            desktop_dark: false,
+            desktop_answer: None,
             run: None,
             checking: None,
             cancelled: false,
@@ -1034,7 +1059,7 @@ impl App {
         );
         section.set_open(settings.advanced_open);
         section.show_body_unindented(ui, |ui| {
-            if advanced(ui, settings, fields) {
+            if advanced(ui, settings, fields, self.kde_colors.is_some()) {
                 start.set(true);
             }
         });
@@ -1776,14 +1801,19 @@ fn type_menu(ui: &mut egui::Ui, kinds: &BTreeSet<String>, types: &mut BTreeSet<S
 }
 
 /// Returns true when Enter was pressed in one of its fields.
-fn advanced(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>) -> bool {
+fn advanced(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    fields: &mut Vec<egui::Id>,
+    kde: bool,
+) -> bool {
     let mut enter = false;
     ui.add_space(6.0);
     ui.group(|ui| {
         ui.set_width(ui.available_width());
         let wide = ui.available_width() >= 1180.0;
         ui.horizontal_top(|ui| {
-            syntax_grid(ui, settings, fields);
+            syntax_grid(ui, settings, fields, kde);
             ui.add_space(24.0);
             egui::Grid::new("dates")
                 .num_columns(5)
@@ -1806,7 +1836,7 @@ fn advanced(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::I
     enter
 }
 
-fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>) {
+fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>, kde: bool) {
     egui::Grid::new("syntax")
         .num_columns(2)
         .spacing([8.0, 6.0])
@@ -1841,7 +1871,8 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui
             ui.label("Theme:");
             ui.horizontal(|ui| {
                 let value = &mut settings.theme;
-                ui.radio_value(value, ThemeChoice::Auto, "Follow KDE");
+                let follow = if kde { "Follow KDE" } else { "Follow desktop" };
+                ui.radio_value(value, ThemeChoice::Auto, follow);
                 ui.radio_value(value, ThemeChoice::Light, "Light");
                 ui.radio_value(value, ThemeChoice::Dark, "Dark");
             });
@@ -2014,9 +2045,16 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.desktop_answer
+            && let Ok(dark) = rx.try_recv()
+        {
+            self.desktop_dark = dark;
+            self.desktop_answer = None;
+            self.applied_theme = None;
+        }
         if self.applied_theme != Some(self.settings.theme) {
             let theme = self.settings.theme;
-            style::apply(ui.ctx(), theme, self.kde_colors.as_ref());
+            style::apply(ui.ctx(), theme, self.kde_colors.as_ref(), self.desktop_dark);
             self.applied_theme = Some(theme);
         }
         self.receive(ui.ctx());
