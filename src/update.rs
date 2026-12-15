@@ -1,4 +1,4 @@
-//! Updating the AppImage from the About panel: the latest release is fetched
+//! Updating the AppImage from the main menu: the latest release is fetched
 //! from GitHub and checked against its SHA256SUMS before it takes the place of
 //! the running file. Only when asked: Ransack never looks by itself. Downloads
 //! go through `curl` or `wget`, so no network code is built in. Copies installed
@@ -18,15 +18,23 @@ const RELEASES: &str = "https://github.com/a-kurczyn/ransack/releases";
 pub enum Outcome {
     Latest,
     Updated(String),
-    Failed(String),
+}
+
+/// What the update window shows.
+enum State {
+    Checking,
+    Downloading(String),
+    Done(Result<Outcome, String>),
 }
 
 #[derive(Default)]
 pub struct Update {
     /// The AppImage this copy runs from, if it does.
     appimage: Option<PathBuf>,
-    running: Option<Receiver<Outcome>>,
-    outcome: Option<Outcome>,
+    /// Whether the window is up. Closing it does not stop an update.
+    open: bool,
+    running: Option<Receiver<State>>,
+    state: Option<State>,
 }
 
 impl Update {
@@ -36,52 +44,89 @@ impl Update {
         update
     }
 
-    /// The button, or what came of pressing it. Nothing outside an AppImage.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
-        let Some(appimage) = &self.appimage else {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Opens the window and, in an AppImage, looks for a newer release, unless
+    /// one is being fetched or has already been put in place.
+    pub fn ask(&mut self, ctx: &egui::Context) {
+        self.open = true;
+        let Some(appimage) = self.appimage.clone() else {
             return;
         };
-        if let Some(rx) = &self.running
-            && let Ok(outcome) = rx.try_recv()
-        {
-            self.outcome = Some(outcome);
-            self.running = None;
-        }
-        ui.add_space(12.0);
-        if self.running.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Updating…");
-            });
+        let updated = matches!(self.state, Some(State::Done(Ok(Outcome::Updated(_)))));
+        if self.running.is_some() || updated {
             return;
         }
-        match &self.outcome {
-            Some(Outcome::Latest) => {
-                ui.label("This is the latest version.");
-                return;
-            }
-            // No button: this process is still the old version.
-            Some(Outcome::Updated(version)) => {
-                ui.label(format!("Updated to version {version}"));
-                return;
-            }
-            Some(Outcome::Failed(why)) => {
-                ui.colored_label(ui.visuals().error_fg_color, why);
-            }
-            None => {}
-        }
-        if ui.button("Update").clicked() {
-            let (tx, rx) = channel();
-            let appimage = appimage.clone();
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let current = env!("CARGO_PKG_VERSION");
-                let outcome = update(&appimage, current, &download).unwrap_or_else(Outcome::Failed);
-                let _ = tx.send(outcome);
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let tell = |state| {
+                let _ = tx.send(state);
                 ctx.request_repaint();
-            });
-            self.running = Some(rx);
-            self.outcome = None;
+            };
+            let downloading = |version: &str| tell(State::Downloading(version.to_owned()));
+            let current = env!("CARGO_PKG_VERSION");
+            tell(State::Done(update(
+                &appimage,
+                current,
+                &download,
+                &downloading,
+            )));
+        });
+        self.running = Some(rx);
+        self.state = Some(State::Checking);
+    }
+
+    /// Draws the window while it is open.
+    pub fn show(&mut self, ctx: &egui::Context) {
+        while let Some(rx) = &self.running
+            && let Ok(state) = rx.try_recv()
+        {
+            if matches!(state, State::Done(_)) {
+                self.running = None;
+            }
+            self.state = Some(state);
+        }
+        if !self.open {
+            return;
+        }
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("update")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("Check for updates");
+            ui.add_space(8.0);
+            let busy = |ui: &mut egui::Ui, text: String| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(text);
+                });
+            };
+            match &self.state {
+                _ if self.appimage.is_none() => {
+                    ui.label("This copy was installed with a package manager; update it there.");
+                }
+                Some(State::Downloading(version)) => {
+                    busy(ui, format!("Downloading version {version}…"));
+                }
+                Some(State::Done(Ok(Outcome::Latest))) => {
+                    ui.label("This is the latest version.");
+                }
+                Some(State::Done(Ok(Outcome::Updated(version)))) => {
+                    ui.strong(format!("Updated to version {version}"));
+                }
+                Some(State::Done(Err(why))) => {
+                    ui.label("Could not update. Nothing was changed:");
+                    ui.colored_label(ui.visuals().error_fg_color, why);
+                }
+                Some(State::Checking) | None => busy(ui, "Checking for updates…".into()),
+            }
+            ui.add_space(12.0);
+            close = ui.button("Close").clicked();
+        });
+        if close || modal.should_close() {
+            self.open = false;
         }
     }
 }
@@ -117,11 +162,13 @@ fn partial_path(appimage: &Path) -> PathBuf {
 }
 
 /// Replaces `appimage` with the latest release if that is newer than `current`.
-/// `fetch` writes what is at a URL to a file.
+/// `fetch` writes what is at a URL to a file; `downloading` hears the version
+/// about to be fetched.
 fn update(
     appimage: &Path,
     current: &str,
     fetch: &dyn Fn(&str, &Path) -> Result<(), String>,
+    downloading: &dyn Fn(&str),
 ) -> Result<Outcome, String> {
     let scratch = tempfile::tempdir().map_err(|e| format!("Cannot make a temporary file: {e}"))?;
     let list = scratch.path().join("SHA256SUMS");
@@ -138,6 +185,7 @@ fn update(
         let folder = appimage.parent().unwrap_or(Path::new("/"));
         format!("Cannot write in {}: {e}", folder.display())
     })?;
+    downloading(&latest);
     let name = format!("Ransack-{latest}-x86_64.AppImage");
     fetch(
         &format!("{RELEASES}/download/v{latest}/{name}"),
@@ -280,7 +328,7 @@ mod tests {
             };
             fs::write(to, body).map_err(|e| e.to_string())
         };
-        let outcome = update(&appimage, "1.0.1", &fetch);
+        let outcome = update(&appimage, "1.0.1", &fetch, &|_| {});
         assert_eq!(
             fs::metadata(&appimage).unwrap().permissions().mode() & 0o777,
             0o750

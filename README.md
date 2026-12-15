@@ -80,7 +80,7 @@ chmod +x Ransack-*-x86_64.AppImage
 
 On systems without FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-From version 1.0.1, the **Update** button in the About panel (**i**) fetches the latest release,
+From version 1.0.1, **Check for updates** in the main menu fetches the latest release,
 checks it against the release's `SHA256SUMS` and puts it in place of the AppImage you started. It
 needs `curl` or `wget`. Ransack never looks for updates by itself.
 
@@ -182,8 +182,7 @@ The arrows beside the fields list your recent entries.
 | Folder | Choose a folder. Ctrl+click adds another one |
 | Two folders | Lit: subfolders are searched too |
 | Sliders | Show or hide the advanced search options |
-| **?** | What can be typed in each kind of search |
-| **i** | Version, license, third-party notices and, in the AppImage, **Update** |
+| Three lines | Main menu: settings, keyboard shortcuts, search syntax, check for updates, report a bug, about, quit |
 
 Several folders in **Look in** are separated by `;`.
 
@@ -209,6 +208,8 @@ The arrow on the **Type** header picks which types are shown. This filter is not
 | Up / Down | Move through the results (with Shift, extend the selection) |
 | Enter | Open the current result |
 | Ctrl+A | Select all results shown |
+| F10 | Open the main menu |
+| Ctrl+Q | Quit |
 
 ### Search rules
 
@@ -253,17 +254,22 @@ The sliders button opens the advanced options:
 | Documents | Search inside PDF and office files | On |
 | Binaries | Find text inside binary files | Off |
 | Archives | Search inside archives | Off |
-| Unpack limit | Largest file unpacked from an archive to be searched (an archive inside an archive, or a file in a solid or split RAR), in KB, MB, GB or TB | 4 GB |
 | Minimum and maximum size | A number, in bytes, KB, MB or GB | None |
 | Modified, created, last access | From and to dates | None |
 | Owner, group | A name or a numeric id | Any |
 | Permissions | `644` or `rw-r--r--`: exactly, all of these bits, or any of them | Any |
-| Theme | Auto (KDE's colours, else the desktop's light or dark setting), light, dark | Auto |
-| History length | 0 to 100 recent entries per field | 10 |
 
 ![The advanced options: name and content syntax, documents, binaries and archives, theme, history, date ranges, size, owner, group and permissions](docs/advanced.png)
 
 For example, `111` with "any of" finds executable files.
+
+**Settings**, in the main menu, holds what is not about one search:
+
+| Setting | Values | Default |
+|---------|--------|---------|
+| Theme | Auto (KDE's colours, else the desktop's light or dark setting), light, dark | Auto |
+| History length | 0 to 100 recent entries per field | 10 |
+| Unpack limit | Largest file unpacked from an archive to be searched (an archive inside an archive, or a file in a solid or split RAR), in KB, MB, GB or TB | 4 GB |
 
 Settings, column order and widths, and recent searches are saved to
 `~/.config/ransack/settings.json`. Delete that file to go back to the defaults.

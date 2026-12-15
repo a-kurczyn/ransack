@@ -464,8 +464,10 @@ pub struct App {
     about: Option<About>,
     /// Kept apart from the panel, so that closing it does not forget an update.
     update: Update,
-    /// Whether the search syntax panel is open.
+    /// Whether these panels are open.
+    preferences: bool,
     help: bool,
+    shortcuts: bool,
     tab: Tab,
     message: Option<String>,
 }
@@ -556,7 +558,9 @@ impl App {
             unreadable: 0,
             about: None,
             update: Update::default(),
+            preferences: false,
             help: false,
+            shortcuts: false,
             tab: Tab::default(),
             message: None,
         }
@@ -870,11 +874,9 @@ impl App {
             }
         };
         let (mut pause, mut stop, mut browse) = (false, false, false);
-        let mut about = false;
-        // Help and "About" go above the settings button, level with Start and Pause.
-        let mut help = false;
+        // The main menu goes above the settings button, level with Start.
         let mut settings_at = egui::Rect::NOTHING;
-        let (mut start_at, mut pause_at) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let mut start_at = egui::Rect::NOTHING;
         let focus_name = std::mem::take(&mut self.first_frame);
         let active = self.advanced_count();
         let fields = &mut self.fields;
@@ -1038,19 +1040,25 @@ impl App {
                     start.set(true);
                 }
                 let response = button(ui, running, if paused { "Resume" } else { "Pause" });
-                pause_at = response.rect;
                 pause = response.clicked();
                 stop = button(ui, running, "Stop").clicked();
             });
         });
-        let mut above = |level: egui::Rect, icon: Icon, name: &str| {
-            let center = egui::pos2(settings_at.center().x, level.center().y);
-            let place = egui::Rect::from_center_size(center, settings_at.size());
-            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place));
-            icon_button(&mut over, icon, false, name).clicked()
-        };
-        help |= above(start_at, Icon::Help, "Search syntax");
-        about |= above(pause_at, Icon::Info, "About Ransack");
+        let center = egui::pos2(settings_at.center().x, start_at.center().y);
+        let place = egui::Rect::from_center_size(center, settings_at.size());
+        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place));
+        let menu = icon_button(&mut over, Icon::Menu, false, "Main menu");
+        // F10, as in other desktop apps, but not from behind a panel.
+        let by_key = self.about.is_none()
+            && !self.preferences
+            && !self.help
+            && !self.shortcuts
+            && !self.update.is_open()
+            && ui.input(|i| i.key_pressed(Key::F10));
+        if by_key {
+            egui::Popup::toggle_id(ui.ctx(), egui::Popup::default_response_id(&menu));
+        }
+        let picked = main_menu(&menu, by_key);
         if (used - reserved).abs() > 0.5 {
             self.controls_width = used;
             ui.ctx().request_repaint();
@@ -1064,17 +1072,23 @@ impl App {
         );
         section.set_open(settings.advanced_open);
         section.show_body_unindented(ui, |ui| {
-            if advanced(ui, settings, fields, self.kde_colors.is_some()) {
+            if advanced(ui, settings, fields) {
                 start.set(true);
             }
         });
         section.store(ui.ctx());
         ui.add_space(6.0);
 
-        if about {
-            self.about = Some(About::default());
+        match picked {
+            Some(Pick::Settings) => self.preferences = true,
+            Some(Pick::Shortcuts) => self.shortcuts = true,
+            Some(Pick::Syntax) => self.help = true,
+            Some(Pick::Update) => self.update.ask(ui.ctx()),
+            Some(Pick::ReportBug) => self.message = open(Path::new(NEW_ISSUE)).err(),
+            Some(Pick::About) => self.about = Some(About::default()),
+            Some(Pick::Quit) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            None => {}
         }
-        self.help |= help;
         if browse {
             let add = ui.input(|i| i.modifiers.command);
             self.pick_folder(ui.ctx(), add);
@@ -1295,7 +1309,14 @@ impl App {
         // Keyboard: arrows move the selection, Enter opens it.
         let typing = ui.ctx().egui_wants_keyboard_input();
         let mut scroll_to = None;
-        if !typing && !self.order.is_empty() {
+        // Nor are the keys for the table while something is open over it.
+        let covered = egui::Popup::is_any_open(ui.ctx())
+            || self.about.is_some()
+            || self.preferences
+            || self.help
+            || self.shortcuts
+            || self.update.is_open();
+        if !typing && !covered && !self.order.is_empty() {
             if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
                 self.selection = self.order.iter().copied().collect();
             }
@@ -1658,6 +1679,49 @@ fn kde_terminal(kdeglobals: &str) -> Option<&str> {
     None
 }
 
+const NEW_ISSUE: &str = "https://github.com/a-kurczyn/ransack/issues/new";
+
+/// What was chosen in the main menu.
+#[derive(Clone, Copy)]
+enum Pick {
+    Settings,
+    Shortcuts,
+    Syntax,
+    Update,
+    ReportBug,
+    About,
+    Quit,
+}
+
+/// The main menu under `button`. Opened by the keyboard, its first entry takes
+/// the focus, so that the arrows move through it.
+fn main_menu(button: &egui::Response, by_key: bool) -> Option<Pick> {
+    let mut picked = None;
+    let mut focus = by_key;
+    egui::Popup::menu(button).show(|ui| {
+        let mut item = |ui: &mut egui::Ui, label: &str, keys: &str, pick: Pick| {
+            let response = ui.add(egui::Button::new(label).shortcut_text(keys));
+            if std::mem::take(&mut focus) {
+                response.request_focus();
+            }
+            if response.clicked() {
+                picked = Some(pick);
+                ui.close();
+            }
+        };
+        item(ui, "Settings", "", Pick::Settings);
+        item(ui, "Keyboard shortcuts", "", Pick::Shortcuts);
+        item(ui, "Search syntax", "", Pick::Syntax);
+        ui.separator();
+        item(ui, "Check for updates", "", Pick::Update);
+        item(ui, "Report a bug", "", Pick::ReportBug);
+        item(ui, "About Ransack", "", Pick::About);
+        ui.separator();
+        item(ui, "Quit", "Ctrl+Q", Pick::Quit);
+    });
+    picked
+}
+
 /// Opens a terminal window in `folder`.
 fn shell(folder: &Path) -> Result<(), String> {
     let kdeglobals = std::env::var_os("HOME")
@@ -1806,19 +1870,14 @@ fn type_menu(ui: &mut egui::Ui, kinds: &BTreeSet<String>, types: &mut BTreeSet<S
 }
 
 /// Returns true when Enter was pressed in one of its fields.
-fn advanced(
-    ui: &mut egui::Ui,
-    settings: &mut Settings,
-    fields: &mut Vec<egui::Id>,
-    kde: bool,
-) -> bool {
+fn advanced(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>) -> bool {
     let mut enter = false;
     ui.add_space(6.0);
     ui.group(|ui| {
         ui.set_width(ui.available_width());
         let wide = ui.available_width() >= 1180.0;
         ui.horizontal_top(|ui| {
-            syntax_grid(ui, settings, fields, kde);
+            syntax_grid(ui, settings);
             ui.add_space(24.0);
             egui::Grid::new("dates")
                 .num_columns(5)
@@ -1841,7 +1900,7 @@ fn advanced(
     enter
 }
 
-fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::Id>, kde: bool) {
+fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
     egui::Grid::new("syntax")
         .num_columns(2)
         .spacing([8.0, 6.0])
@@ -1873,28 +1932,41 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui
                     .on_hover_text("zip, jar, tar and tar.gz files");
             });
             ui.end_row();
-            ui.label("Theme:");
-            ui.horizontal(|ui| {
-                let value = &mut settings.theme;
-                let follow = if kde { "Follow KDE" } else { "Follow desktop" };
-                ui.radio_value(value, ThemeChoice::Auto, follow);
-                ui.radio_value(value, ThemeChoice::Light, "Light");
-                ui.radio_value(value, ThemeChoice::Dark, "Dark");
-            });
-            ui.end_row();
-            ui.label("History:");
-            ui.horizontal(|ui| {
-                ui.label("remember the last");
-                let limit =
-                    egui::DragValue::new(&mut settings.history_limit).range(0..=MAX_HISTORY);
-                fields.push(ui.add(limit).id);
-                ui.label("searches");
-            });
-            ui.end_row();
-            ui.label("Unpack limit:");
-            ui.horizontal(|ui| {
-                let limit = ui
-                    .add(
+        });
+}
+
+/// Draws the settings that are not about one search. False once closed.
+fn settings_window(ctx: &egui::Context, settings: &mut Settings, kde: bool) -> bool {
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.heading("Settings");
+        ui.add_space(8.0);
+        egui::Grid::new("general")
+            .num_columns(2)
+            .spacing([8.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Theme:");
+                ui.horizontal(|ui| {
+                    let value = &mut settings.theme;
+                    let follow = if kde { "Follow KDE" } else { "Follow desktop" };
+                    ui.radio_value(value, ThemeChoice::Auto, follow);
+                    ui.radio_value(value, ThemeChoice::Light, "Light");
+                    ui.radio_value(value, ThemeChoice::Dark, "Dark");
+                });
+                ui.end_row();
+                ui.label("History:");
+                ui.horizontal(|ui| {
+                    ui.label("remember the last");
+                    let limit =
+                        egui::DragValue::new(&mut settings.history_limit).range(0..=MAX_HISTORY);
+                    ui.add(limit);
+                    ui.label("searches");
+                });
+                ui.end_row();
+                ui.label("Unpack limit:");
+                ui.horizontal(|ui| {
+                    ui.add(
                         egui::DragValue::new(&mut settings.unpack_limit)
                             .range(1..=MAX_UNPACK)
                             // Only a whole number counts, and only once typed out:
@@ -1906,21 +1978,24 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui
                         "Largest archive inside an archive, or file in a solid or split RAR, \
                      that is unpacked to be searched. Large ones are written to /var/tmp.",
                     );
-                fields.push(limit.id);
-                let unit = &mut settings.unpack_unit;
-                *unit = (*unit).min(UNPACK_UNITS.len() - 1);
-                egui::ComboBox::from_id_salt("unpack unit")
-                    .width(60.0)
-                    .selected_text(UNPACK_UNITS[*unit].0)
-                    .show_ui(ui, |ui| {
-                        for (i, (label, _)) in UNPACK_UNITS.iter().enumerate() {
-                            ui.selectable_value(unit, i, *label);
-                        }
-                    });
-                ui.label("per file");
+                    let unit = &mut settings.unpack_unit;
+                    *unit = (*unit).min(UNPACK_UNITS.len() - 1);
+                    egui::ComboBox::from_id_salt("unpack unit")
+                        .width(60.0)
+                        .selected_text(UNPACK_UNITS[*unit].0)
+                        .show_ui(ui, |ui| {
+                            for (i, (label, _)) in UNPACK_UNITS.iter().enumerate() {
+                                ui.selectable_value(unit, i, *label);
+                            }
+                        });
+                    ui.label("per file");
+                });
+                ui.end_row();
             });
-            ui.end_row();
-        });
+        ui.add_space(12.0);
+        close = ui.button("Close").clicked();
+    });
+    !(close || modal.should_close())
 }
 
 /// Size, ownership and permissions.
@@ -2033,6 +2108,9 @@ fn next_field(fields: &[egui::Id], focused: Option<egui::Id>, step: isize) -> Op
 impl eframe::App for App {
     /// Takes Tab away from egui, which would stop at every button.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.preferences {
+            return;
+        }
         input.events.retain(|event| match event {
             egui::Event::Key {
                 key: Key::Tab,
@@ -2062,6 +2140,9 @@ impl eframe::App for App {
             style::apply(ui.ctx(), theme, self.kde_colors.as_ref(), self.desktop_dark);
             self.applied_theme = Some(theme);
         }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Q)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.receive(ui.ctx());
         self.detail(ui.ctx());
         if let Some(rx) = &self.picking
@@ -2086,13 +2167,25 @@ impl eframe::App for App {
         if let Some(about) = &mut self.about {
             // Tab is for the fields, which are out of reach behind the panel.
             self.tab_step = None;
-            if !about.show(ui.ctx(), &mut self.update) {
+            if !about.show(ui.ctx()) {
                 self.about = None;
             }
         }
         if self.help {
             self.tab_step = None;
             self.help = about::syntax_help(ui.ctx());
+        }
+        if self.preferences {
+            let kde = self.kde_colors.is_some();
+            self.preferences = settings_window(ui.ctx(), &mut self.settings, kde);
+        }
+        if self.shortcuts {
+            self.tab_step = None;
+            self.shortcuts = about::shortcuts_help(ui.ctx());
+        }
+        self.update.show(ui.ctx());
+        if self.update.is_open() || egui::Popup::is_any_open(ui.ctx()) {
+            self.tab_step = None;
         }
         if let Some(step) = self.tab_step.take() {
             let focused = ui.ctx().memory(|m| m.focused());

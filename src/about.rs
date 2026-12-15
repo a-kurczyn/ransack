@@ -1,8 +1,6 @@
-//! The "About" and search syntax panels.
+//! The "About", search syntax and keyboard shortcuts panels.
 
 use eframe::egui::{self, RichText};
-
-use crate::update::Update;
 
 // Shown here rather than linked: the app cannot open web pages.
 const LICENCE: &str = include_str!("../LICENSE");
@@ -34,7 +32,7 @@ pub struct About {
 
 impl About {
     /// Draws the panel over the window. False once it has been closed.
-    pub fn show(&mut self, ctx: &egui::Context, update: &mut Update) -> bool {
+    pub fn show(&mut self, ctx: &egui::Context) -> bool {
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
             let text = self.page.text();
@@ -60,7 +58,6 @@ impl About {
                     "Free software under the GNU General Public License, version 3 only. \
                      It comes with no warranty.",
                 );
-                update.show(ui);
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -148,6 +145,47 @@ pub fn syntax_help(ctx: &egui::Context) -> bool {
             "Choose the kind of search with the advanced options button. The Aa buttons switch \
              between ignoring and matching case, except for hex.",
         );
+        ui.add_space(12.0);
+        close = ui.button("Close").clicked();
+    });
+    !(close || modal.should_close())
+}
+
+const KEYS: [(&str, &str); 9] = [
+    (
+        "Enter",
+        "In a field, start the search; on a result, open it",
+    ),
+    ("Tab, Shift+Tab", "Move between the fields"),
+    (
+        "Up, Down",
+        "Move through the results; with Shift, select more",
+    ),
+    ("Ctrl+click", "Add a result to the selection"),
+    ("Shift+click", "Select a range of results"),
+    ("Ctrl+A", "Select all results shown"),
+    ("Escape", "Close a panel or menu"),
+    ("F10", "Open the main menu"),
+    ("Ctrl+Q", "Quit"),
+];
+
+/// Draws the keyboard shortcuts panel. False once it has been closed.
+pub fn shortcuts_help(ctx: &egui::Context) -> bool {
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::unique("shortcuts")).show(ctx, |ui| {
+        ui.set_width(440.0);
+        ui.heading("Keyboard shortcuts");
+        ui.add_space(8.0);
+        egui::Grid::new("keys")
+            .num_columns(2)
+            .spacing([16.0, 6.0])
+            .show(ui, |ui| {
+                for (keys, what) in KEYS {
+                    ui.strong(keys);
+                    ui.label(what);
+                    ui.end_row();
+                }
+            });
         ui.add_space(12.0);
         close = ui.button("Close").clicked();
     });
