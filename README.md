@@ -259,7 +259,7 @@ The sliders button opens the advanced options:
 | Owner, group | A name or a numeric id | Any |
 | Permissions | `644` or `rw-r--r--`: exactly, all of these bits, or any of them | Any |
 
-![The advanced options: name and content syntax, documents, binaries and archives, theme, history, date ranges, size, owner, group and permissions](docs/advanced.png)
+![The advanced options: name and content syntax, documents, binaries and archives, date ranges, size, owner, group and permissions](docs/advanced.png)
 
 For example, `111` with "any of" finds executable files.
 
