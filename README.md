@@ -80,7 +80,10 @@ chmod +x Ransack-*-x86_64.AppImage
 
 On systems without FUSE, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-From version 1.0.1,
+From version 1.0.1, the **Update** button in the About panel (**i**) fetches the latest release,
+checks it against the release's `SHA256SUMS` and puts it in place of the AppImage you started. It
+needs `curl` or `wget`. Ransack never looks for updates by itself.
+
 [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) can update it in place,
 downloading only what changed:
 
@@ -180,7 +183,7 @@ The arrows beside the fields list your recent entries.
 | Two folders | Lit: subfolders are searched too |
 | Sliders | Show or hide the advanced search options |
 | **?** | What can be typed in each kind of search |
-| **i** | Version, license and third-party notices |
+| **i** | Version, license, third-party notices and, in the AppImage, **Update** |
 
 Several folders in **Look in** are separated by `;`.
 

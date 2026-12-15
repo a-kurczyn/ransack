@@ -1,0 +1,326 @@
+//! Updating the AppImage from the About panel: the latest release is fetched
+//! from GitHub and checked against its SHA256SUMS before it takes the place of
+//! the running file. Only when asked: Ransack never looks by itself. Downloads
+//! go through `curl` or `wget`, so no network code is built in. Copies installed
+//! by a package manager are left to it.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+
+use eframe::egui;
+
+const RELEASES: &str = "https://github.com/a-kurczyn/ransack/releases";
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Latest,
+    Updated(String),
+    Failed(String),
+}
+
+#[derive(Default)]
+pub struct Update {
+    /// The AppImage this copy runs from, if it does.
+    appimage: Option<PathBuf>,
+    running: Option<Receiver<Outcome>>,
+    outcome: Option<Outcome>,
+}
+
+impl Update {
+    pub fn detect() -> Self {
+        let mut update = Self::default();
+        update.appimage = own_appimage();
+        update
+    }
+
+    /// The button, or what came of pressing it. Nothing outside an AppImage.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let Some(appimage) = &self.appimage else {
+            return;
+        };
+        if let Some(rx) = &self.running
+            && let Ok(outcome) = rx.try_recv()
+        {
+            self.outcome = Some(outcome);
+            self.running = None;
+        }
+        ui.add_space(12.0);
+        if self.running.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Updating…");
+            });
+            return;
+        }
+        match &self.outcome {
+            Some(Outcome::Latest) => {
+                ui.label("This is the latest version.");
+                return;
+            }
+            // No button: this process is still the old version.
+            Some(Outcome::Updated(version)) => {
+                ui.label(format!("Updated to version {version}"));
+                return;
+            }
+            Some(Outcome::Failed(why)) => {
+                ui.colored_label(ui.visuals().error_fg_color, why);
+            }
+            None => {}
+        }
+        if ui.button("Update").clicked() {
+            let (tx, rx) = channel();
+            let appimage = appimage.clone();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let current = env!("CARGO_PKG_VERSION");
+                let outcome = update(&appimage, current, &download).unwrap_or_else(Outcome::Failed);
+                let _ = tx.send(outcome);
+                ctx.request_repaint();
+            });
+            self.running = Some(rx);
+            self.outcome = None;
+        }
+    }
+}
+
+/// A download cut short by closing the window leaves no file behind.
+impl Drop for Update {
+    fn drop(&mut self) {
+        if self.running.is_some()
+            && let Some(appimage) = &self.appimage
+        {
+            let _ = fs::remove_file(partial_path(appimage));
+        }
+    }
+}
+
+/// The AppImage holding the running program. `APPIMAGE` alone could be left in
+/// the environment by another AppImage that started an installed Ransack, and
+/// that file must not be replaced.
+fn own_appimage() -> Option<PathBuf> {
+    let appimage = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    let appdir = fs::canonicalize(std::env::var_os("APPDIR")?).ok()?;
+    let exe = std::env::current_exe().ok()?;
+    exe.starts_with(appdir)
+        .then(|| fs::canonicalize(appimage).ok())
+        .flatten()
+}
+
+/// Where the download goes: beside the AppImage, so that the final rename stays
+/// on one filesystem.
+fn partial_path(appimage: &Path) -> PathBuf {
+    let folder = appimage.parent().unwrap_or(Path::new("/"));
+    folder.join(format!(".Ransack-update-{}", std::process::id()))
+}
+
+/// Replaces `appimage` with the latest release if that is newer than `current`.
+/// `fetch` writes what is at a URL to a file.
+fn update(
+    appimage: &Path,
+    current: &str,
+    fetch: &dyn Fn(&str, &Path) -> Result<(), String>,
+) -> Result<Outcome, String> {
+    let scratch = tempfile::tempdir().map_err(|e| format!("Cannot make a temporary file: {e}"))?;
+    let list = scratch.path().join("SHA256SUMS");
+    fetch(&format!("{RELEASES}/latest/download/SHA256SUMS"), &list)?;
+    let list =
+        fs::read_to_string(&list).map_err(|e| format!("Cannot read the release list: {e}"))?;
+    let (latest, expected) =
+        released(&list).ok_or("The latest release lists no AppImage with a checksum.")?;
+    if !is_newer(&latest, current) {
+        return Ok(Outcome::Latest);
+    }
+
+    let partial = Partial::create(partial_path(appimage)).map_err(|e| {
+        let folder = appimage.parent().unwrap_or(Path::new("/"));
+        format!("Cannot write in {}: {e}", folder.display())
+    })?;
+    let name = format!("Ransack-{latest}-x86_64.AppImage");
+    fetch(
+        &format!("{RELEASES}/download/v{latest}/{name}"),
+        &partial.path,
+    )?;
+    if !sha256(&partial.path)?.eq_ignore_ascii_case(&expected) {
+        return Err("The download does not match its checksum. Nothing was changed.".into());
+    }
+    let permissions = fs::metadata(appimage)
+        .map_err(|e| format!("Cannot read {}: {e}", appimage.display()))?
+        .permissions();
+    fs::set_permissions(&partial.path, permissions)
+        .and_then(|()| fs::rename(&partial.path, appimage))
+        .map_err(|e| format!("Cannot replace {}: {e}", appimage.display()))?;
+    Ok(Outcome::Updated(latest))
+}
+
+/// The download in progress. Removed when dropped; after the rename there is
+/// nothing left to remove.
+struct Partial {
+    path: PathBuf,
+}
+
+impl Partial {
+    fn create(path: PathBuf) -> std::io::Result<Self> {
+        fs::File::create(&path)?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn download(url: &str, to: &Path) -> Result<(), String> {
+    // Both give up on a connection that stalls, and neither takes plain http.
+    let tools: [(&str, &[&str]); 2] = [
+        (
+            "curl",
+            &[
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--connect-timeout",
+                "20",
+                "--speed-limit",
+                "1",
+                "--speed-time",
+                "30",
+                "-o",
+            ],
+        ),
+        (
+            "wget",
+            &["-q", "--https-only", "--timeout=30", "--tries=1", "-O"],
+        ),
+    ];
+    for (tool, args) in tools {
+        let run = Command::new(tool)
+            .args(args)
+            .arg(to)
+            .arg(url)
+            .stdin(Stdio::null())
+            .output();
+        match run {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(_) => return Err("Could not download from GitHub. Is there a connection?".into()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not run {tool}: {e}")),
+        }
+    }
+    Err("Updating needs curl or wget, and neither was found.".into())
+}
+
+/// The file's SHA-256, as hex.
+fn sha256(path: &Path) -> Result<String, String> {
+    let out = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Checking the download needs sha256sum: {e}"))?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim_start_matches('\\')
+        .split_whitespace()
+        .next()
+        .filter(|_| out.status.success())
+        .map(str::to_owned)
+        .ok_or_else(|| "Checking the download failed.".into())
+}
+
+/// The version and checksum of the AppImage a SHA256SUMS lists.
+fn released(list: &str) -> Option<(String, String)> {
+    list.lines().find_map(|line| {
+        let (hash, name) = line.split_once(char::is_whitespace)?;
+        let version = name
+            .trim_start()
+            .trim_start_matches('*')
+            .strip_prefix("Ransack-")?
+            .strip_suffix("-x86_64.AppImage")?;
+        version_numbers(version)?;
+        (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| (version.to_owned(), hash.to_owned()))
+    })
+}
+
+/// "1.2.3" as numbers, or None if it is not one.
+fn version_numbers(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|n| n.parse().ok()).collect()
+}
+
+fn is_newer(latest: &str, current: &str) -> bool {
+    matches!(
+        (version_numbers(latest), version_numbers(current)),
+        (Some(latest), Some(current)) if latest > current
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The SHA-256 of "new".
+    const NEW: &str = "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437";
+
+    /// An installed "old" AppImage, and an update from a release of `version`
+    /// whose list gives `hash` and whose AppImage holds "new".
+    fn run(version: &str, hash: &str) -> (Result<Outcome, String>, String, usize) {
+        let folder = tempfile::tempdir().unwrap();
+        let appimage = folder.path().join("Ransack-x86_64.AppImage");
+        fs::write(&appimage, "old").unwrap();
+        fs::set_permissions(&appimage, fs::Permissions::from_mode(0o750)).unwrap();
+        let fetch = |url: &str, to: &Path| {
+            let body = if url.ends_with("SHA256SUMS") {
+                format!("{hash}  Ransack-{version}-x86_64.AppImage\n")
+            } else {
+                assert!(url.ends_with(&format!("/v{version}/Ransack-{version}-x86_64.AppImage")));
+                "new".into()
+            };
+            fs::write(to, body).map_err(|e| e.to_string())
+        };
+        let outcome = update(&appimage, "1.0.1", &fetch);
+        assert_eq!(
+            fs::metadata(&appimage).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        let files = fs::read_dir(folder.path()).unwrap().count();
+        (outcome, fs::read_to_string(&appimage).unwrap(), files)
+    }
+
+    #[test]
+    fn a_newer_release_replaces_the_appimage() {
+        let (outcome, content, files) = run("1.0.10", NEW);
+        assert_eq!(outcome, Ok(Outcome::Updated("1.0.10".into())));
+        assert_eq!((content.as_str(), files), ("new", 1));
+    }
+
+    #[test]
+    fn the_same_or_an_older_release_changes_nothing() {
+        for version in ["1.0.1", "1.0.0"] {
+            let (outcome, content, files) = run(version, NEW);
+            assert_eq!(outcome, Ok(Outcome::Latest));
+            assert_eq!((content.as_str(), files), ("old", 1));
+        }
+    }
+
+    #[test]
+    fn a_wrong_checksum_changes_nothing_and_leaves_nothing() {
+        let (outcome, content, files) = run("2.0.0", &"0".repeat(64));
+        assert!(outcome.unwrap_err().contains("checksum"));
+        assert_eq!((content.as_str(), files), ("old", 1));
+    }
+
+    #[test]
+    fn only_the_appimage_line_of_the_list_counts() {
+        let list =
+            format!("{NEW}  ransack_9.9.9-1_amd64.deb\n{NEW} *Ransack-1.2.0-x86_64.AppImage");
+        assert_eq!(released(&list), Some(("1.2.0".into(), NEW.into())));
+        assert_eq!(released("abc  Ransack-1.2.0-x86_64.AppImage"), None);
+        assert_eq!(
+            released(&format!("{NEW}  Ransack-new-x86_64.AppImage")),
+            None
+        );
+    }
+}

@@ -1,6 +1,7 @@
 mod about;
 mod style;
 mod ui;
+mod update;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;

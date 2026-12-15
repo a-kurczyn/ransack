@@ -2,6 +2,8 @@
 
 use eframe::egui::{self, RichText};
 
+use crate::update::Update;
+
 // Shown here rather than linked: the app cannot open web pages.
 const LICENCE: &str = include_str!("../LICENSE");
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
@@ -32,7 +34,7 @@ pub struct About {
 
 impl About {
     /// Draws the panel over the window. False once it has been closed.
-    pub fn show(&mut self, ctx: &egui::Context) -> bool {
+    pub fn show(&mut self, ctx: &egui::Context, update: &mut Update) -> bool {
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
             let text = self.page.text();
@@ -58,6 +60,7 @@ impl About {
                     "Free software under the GNU General Public License, version 3 only. \
                      It comes with no warranty.",
                 );
+                update.show(ui);
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {

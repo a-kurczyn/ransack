@@ -19,6 +19,7 @@ use ransack::settings::{
 
 use crate::about::{self, About};
 use crate::style::{self, Icon, KdeColors, icon_button};
+use crate::update::Update;
 
 const UNITS: [(&str, u64); 4] = [
     ("bytes", 1),
@@ -461,6 +462,8 @@ pub struct App {
     unreadable: usize,
     /// The "About" panel, while it is open.
     about: Option<About>,
+    /// Kept apart from the panel, so that closing it does not forget an update.
+    update: Update,
     /// Whether the search syntax panel is open.
     help: bool,
     tab: Tab,
@@ -470,6 +473,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, root: Option<PathBuf>) -> Self {
         let mut app = Self::open(Settings::default_path(), root);
+        app.update = Update::detect();
         if app.kde_colors.is_none() {
             app.ask_desktop(cc.egui_ctx.clone());
         }
@@ -551,6 +555,7 @@ impl App {
             found_bytes: 0,
             unreadable: 0,
             about: None,
+            update: Update::default(),
             help: false,
             tab: Tab::default(),
             message: None,
@@ -2081,7 +2086,7 @@ impl eframe::App for App {
         if let Some(about) = &mut self.about {
             // Tab is for the fields, which are out of reach behind the panel.
             self.tab_step = None;
-            if !about.show(ui.ctx()) {
+            if !about.show(ui.ctx(), &mut self.update) {
                 self.about = None;
             }
         }
