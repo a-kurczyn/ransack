@@ -57,14 +57,11 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 
 ## Requirements
 
-- Linux, x86-64, with glibc 2.35 or newer.
-- A Wayland or X11 desktop session with OpenGL.
-- `xdg-desktop-portal` for the folder picker. Without it you can still type a path into
-  **Look in**.
-- `xdg-open` (from `xdg-utils`) to open files and folders.
-- KDE Plasma 6 for the hotkey and Dolphin integration. The app itself runs on other desktops.
-- To build: a current stable Rust toolchain (edition 2024). To package the AppImage: `podman`
-  and `curl`.
+A 64-bit Linux desktop (Wayland or X11) from 2022 or newer. That's all: the packages bring
+what they need, and the AppImage carries its own libraries.
+
+Optional: KDE Plasma 6 for the Meta+Shift+F hotkey and the Dolphin entry. Without the desktop
+file dialog (`xdg-desktop-portal`) you can still type a path into **Look in**.
 
 ## Installing
 
@@ -95,7 +92,7 @@ The X11 and Wayland libraries it needs are inside, and are used only where the s
 OpenGL and glibc come from the system.
 
 On GNOME and other desktops the app runs, but the hotkey and file manager integration are KDE
-only, and GNOME has had little testing.
+only. It has been tried on Fedora's GNOME, not on every distribution.
 
 ### Fedora
 
@@ -154,10 +151,12 @@ packaging/install.sh --keep-kfind  # leaves Dolphin's search button on KFind
 packaging/install.sh --uninstall
 ```
 
-The AppImage is built in an Ubuntu 22.04 container so that it runs on older systems.
-`appimagetool` is downloaded on first use.
+Building the AppImage needs `podman` and `curl`. It is built in an Ubuntu 22.04 container so that
+it runs on older systems, and `appimagetool` is downloaded on first use.
 
 ### From source
+
+Needs a current stable Rust toolchain (edition 2024).
 
 ```sh
 cargo install --path .   # installs ~/.cargo/bin/ransack
