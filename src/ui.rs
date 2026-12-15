@@ -874,11 +874,11 @@ impl App {
             }
         };
         let (mut pause, mut stop, mut browse) = (false, false, false);
-        // The main menu goes above the settings button, level with Start.
-        let mut settings_at = egui::Rect::NOTHING;
-        let mut start_at = egui::Rect::NOTHING;
+        // The main menu and the advanced search button go above the subfolders
+        // button, level with the first two fields.
+        let mut folders_at = egui::Rect::NOTHING;
+        let (mut name_at, mut text_at) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let focus_name = std::mem::take(&mut self.first_frame);
-        let active = self.advanced_count();
         let fields = &mut self.fields;
         fields.clear();
         let typed = &mut self.typed;
@@ -935,6 +935,7 @@ impl App {
                 if focus_name {
                     response.request_focus();
                 }
+                name_at = response.rect;
                 fields.push(response.id);
                 submit(&response, ui);
                 if let Some(value) = chosen {
@@ -961,6 +962,7 @@ impl App {
                     match_case(ui, &mut any_case);
                 });
                 settings.text_any_case = any_case;
+                text_at = response.rect;
                 fields.push(response.id);
                 submit(&response, ui);
                 if let Some(value) = chosen {
@@ -997,20 +999,12 @@ impl App {
                     };
                     // Means nothing for a list of files.
                     ui.add_enabled_ui(scoped.is_none(), |ui| {
-                        if icon_button(ui, Icon::Folders, deep, name).clicked() {
+                        let folders = icon_button(ui, Icon::Folders, deep, name);
+                        folders_at = folders.rect;
+                        if folders.clicked() {
                             settings.subfolders = !deep;
                         }
                     });
-                    let open = settings.advanced_open;
-                    let name = "Advanced search";
-                    let sliders = icon_button(ui, Icon::Sliders, open, name);
-                    settings_at = sliders.rect;
-                    if sliders.clicked() {
-                        settings.advanced_open = !open;
-                    }
-                    if active > 0 {
-                        ui.weak(format!("{active} set"));
-                    }
                 });
                 if scoped.is_none() {
                     fields.push(response.id);
@@ -1035,7 +1029,6 @@ impl App {
                     .fill(accent)
                     .min_size(size);
                 let response = ui.add_enabled(!running, primary);
-                start_at = response.rect;
                 if response.clicked() {
                     start.set(true);
                 }
@@ -1044,10 +1037,17 @@ impl App {
                 stop = button(ui, running, "Stop").clicked();
             });
         });
-        let center = egui::pos2(settings_at.center().x, start_at.center().y);
-        let place = egui::Rect::from_center_size(center, settings_at.size());
-        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place));
-        let menu = icon_button(&mut over, Icon::Menu, false, "Main menu");
+        let mut above = |level: egui::Rect, icon: Icon, selected: bool, name: &str| {
+            let center = egui::pos2(folders_at.center().x, level.center().y);
+            let place = egui::Rect::from_center_size(center, folders_at.size());
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place));
+            icon_button(&mut over, icon, selected, name)
+        };
+        let menu = above(name_at, Icon::Menu, false, "Main menu");
+        let shown = settings.advanced_open;
+        if above(text_at, Icon::Sliders, shown, "Advanced search").clicked() {
+            settings.advanced_open = !shown;
+        }
         // F10, as in other desktop apps, but not from behind a panel.
         let by_key = self.about.is_none()
             && !self.preferences
@@ -1102,28 +1102,6 @@ impl App {
         if stop {
             self.stop();
         }
-    }
-
-    /// Advanced settings that differ from the defaults, so that a closed panel
-    /// does not hide an active filter.
-    fn advanced_count(&self) -> usize {
-        let s = &self.settings;
-        let dates = [&s.modified, &s.created, &s.accessed];
-        [
-            s.name_syntax != Syntax::Plain,
-            s.text_syntax != Syntax::Plain,
-            !s.documents,
-            s.archives,
-            s.binaries,
-            !s.min.trim().is_empty() || !s.max.trim().is_empty(),
-            !s.owner.trim().is_empty(),
-            !s.group.trim().is_empty(),
-            !s.permissions.trim().is_empty(),
-        ]
-        .into_iter()
-        .chain(dates.map(|d| d.after_on || d.before_on))
-        .filter(|&on| on)
-        .count()
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
