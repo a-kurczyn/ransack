@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -1700,6 +1701,25 @@ fn main_menu(button: &egui::Response, by_key: bool) -> Option<Pick> {
     picked
 }
 
+/// What a terminal needs to be told to open in `folder`, beyond being started
+/// there: some hand the new window to a process that is already running
+/// somewhere else.
+fn folder_args(program: &str, folder: &Path) -> Vec<OsString> {
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let flags: &[&str] = match name {
+        "konsole" => &["--workdir"],
+        "ptyxis" => &["--new-window", "--working-directory"],
+        "kgx" => &["--working-directory"],
+        _ => return Vec::new(),
+    };
+    let mut args: Vec<OsString> = flags.iter().map(OsString::from).collect();
+    args.push(folder.into());
+    args
+}
+
 /// Opens a terminal window in `folder`.
 fn shell(folder: &Path) -> Result<(), String> {
     let kdeglobals = std::env::var_os("HOME")
@@ -1712,6 +1732,8 @@ fn shell(folder: &Path) -> Result<(), String> {
             "konsole",
             "xdg-terminal-exec",
             "gnome-terminal",
+            "ptyxis",
+            "kgx",
             "xfce4-terminal",
             "xterm",
         ]
@@ -1725,13 +1747,7 @@ fn shell(folder: &Path) -> Result<(), String> {
         };
         let mut command = Command::new(program);
         command.args(words).current_dir(folder);
-        // Konsole may hand the window to a process that is elsewhere.
-        if Path::new(program)
-            .file_name()
-            .is_some_and(|n| n == "konsole")
-        {
-            command.arg("--workdir").arg(folder);
-        }
+        command.args(folder_args(program, folder));
         match command.spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
@@ -2293,6 +2309,18 @@ mod tests {
             Some(c)
         );
         assert_eq!(next_field(&[], None, 1), None);
+    }
+
+    #[test]
+    fn single_instance_terminals_are_told_the_folder() {
+        let args = |program| folder_args(program, Path::new("/a b"));
+        assert_eq!(
+            args("/usr/bin/ptyxis"),
+            ["--new-window", "--working-directory", "/a b"]
+        );
+        assert_eq!(args("kgx"), ["--working-directory", "/a b"]);
+        assert_eq!(args("konsole"), ["--workdir", "/a b"]);
+        assert!(args("xterm").is_empty());
     }
 
     #[test]
