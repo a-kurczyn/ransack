@@ -6,11 +6,16 @@
 
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use eframe::egui;
+use nix::sys::{prctl, signal::Signal};
 
 const RELEASES: &str = "https://github.com/a-kurczyn/ransack/releases";
 
@@ -35,6 +40,8 @@ pub struct Update {
     open: bool,
     running: Option<Receiver<State>>,
     state: Option<State>,
+    worker: Option<JoinHandle<()>>,
+    downloader: Arc<Downloader>,
 }
 
 impl Update {
@@ -61,20 +68,22 @@ impl Update {
         }
         let (tx, rx) = channel();
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
+        let downloader = Arc::clone(&self.downloader);
+        self.worker = Some(std::thread::spawn(move || {
             let tell = |state| {
                 let _ = tx.send(state);
                 ctx.request_repaint();
             };
             let downloading = |version: &str| tell(State::Downloading(version.to_owned()));
             let current = env!("CARGO_PKG_VERSION");
+            let fetch = |url: &str, to: &Path| downloader.download(url, to);
             tell(State::Done(update(
                 &appimage,
                 current,
-                &download,
+                &fetch,
                 &downloading,
             )));
-        });
+        }));
         self.running = Some(rx);
         self.state = Some(State::Checking);
     }
@@ -131,13 +140,13 @@ impl Update {
     }
 }
 
-/// A download cut short by closing the window leaves no file behind.
+/// Quitting in the middle of a download stops the downloader, and waits for the
+/// partial file to be removed.
 impl Drop for Update {
     fn drop(&mut self) {
-        if self.running.is_some()
-            && let Some(appimage) = &self.appimage
-        {
-            let _ = fs::remove_file(partial_path(appimage));
+        if let Some(worker) = self.worker.take() {
+            self.downloader.quit();
+            let _ = worker.join();
         }
     }
 }
@@ -222,44 +231,105 @@ impl Drop for Partial {
     }
 }
 
-fn download(url: &str, to: &Path) -> Result<(), String> {
-    // Both give up on a connection that stalls, and neither takes plain http.
-    let tools: [(&str, &[&str]); 2] = [
-        (
-            "curl",
-            &[
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--connect-timeout",
-                "20",
-                "--speed-limit",
-                "1",
-                "--speed-time",
-                "30",
-                "-o",
-            ],
-        ),
-        (
-            "wget",
-            &["-q", "--https-only", "--timeout=30", "--tries=1", "-O"],
-        ),
-    ];
-    for (tool, args) in tools {
-        let run = Command::new(tool)
-            .args(args)
-            .arg(to)
-            .arg(url)
+/// The `curl` or `wget` at work, kept where quitting can stop it.
+#[derive(Default)]
+struct Downloader(Mutex<Running>);
+
+#[derive(Default)]
+struct Running {
+    child: Option<Child>,
+    quitting: bool,
+}
+
+const QUITTING: &str = "Ransack is closing.";
+
+impl Downloader {
+    fn lock(&self) -> MutexGuard<'_, Running> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes what is at `url` to `to`.
+    fn download(&self, url: &str, to: &Path) -> Result<(), String> {
+        // Both give up on a connection that stalls, and neither takes plain http.
+        let tools: [(&str, &[&str]); 2] = [
+            (
+                "curl",
+                &[
+                    "-fsSL",
+                    "--proto",
+                    "=https",
+                    "--connect-timeout",
+                    "20",
+                    "--speed-limit",
+                    "1",
+                    "--speed-time",
+                    "30",
+                    "-o",
+                ],
+            ),
+            (
+                "wget",
+                &["-q", "--https-only", "--timeout=30", "--tries=1", "-O"],
+            ),
+        ];
+        for (tool, args) in tools {
+            let mut command = Command::new(tool);
+            command.args(args).arg(to).arg(url);
+            match self.run(command) {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(_) => {
+                    return Err("Could not download from GitHub. Is there a connection?".into());
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Could not run {tool}: {e}")),
+            }
+        }
+        Err("Updating needs curl or wget, and neither was found.".into())
+    }
+
+    /// Runs `command` to its end, or until [`Self::quit`].
+    fn run(&self, mut command: Command) -> std::io::Result<ExitStatus> {
+        command
             .stdin(Stdio::null())
-            .output();
-        match run {
-            Ok(out) if out.status.success() => return Ok(()),
-            Ok(_) => return Err("Could not download from GitHub. Is there a connection?".into()),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Could not run {tool}: {e}")),
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // Should Ransack be killed, the downloader goes with it.
+        // SAFETY: between fork and exec this makes one system call, which
+        // neither allocates nor takes a lock.
+        unsafe {
+            command.pre_exec(|| Ok(prctl::set_pdeathsig(Signal::SIGKILL)?));
+        }
+        {
+            let mut running = self.lock();
+            if running.quitting {
+                return Err(std::io::Error::other(QUITTING));
+            }
+            running.child = Some(command.spawn()?);
+        }
+        loop {
+            {
+                let mut running = self.lock();
+                let Some(child) = running.child.as_mut() else {
+                    return Err(std::io::Error::other(QUITTING));
+                };
+                if let Some(status) = child.try_wait()? {
+                    running.child = None;
+                    return Ok(status);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
-    Err("Updating needs curl or wget, and neither was found.".into())
+
+    /// Stops the download in progress, and any that would follow.
+    fn quit(&self) {
+        let mut running = self.lock();
+        running.quitting = true;
+        if let Some(mut child) = running.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// The file's SHA-256, as hex.
@@ -358,6 +428,26 @@ mod tests {
         let (outcome, content, files) = run("2.0.0", &"0".repeat(64));
         assert!(outcome.unwrap_err().contains("checksum"));
         assert_eq!((content.as_str(), files), ("old", 1));
+    }
+
+    #[test]
+    fn quitting_stops_the_downloader_and_any_after_it() {
+        let downloader = Arc::new(Downloader::default());
+        let other = Arc::clone(&downloader);
+        let sleep = || {
+            let mut command = Command::new("sleep");
+            command.arg("60");
+            command
+        };
+        let worker = std::thread::spawn(move || other.run(sleep()).is_err());
+        while downloader.lock().child.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = std::time::Instant::now();
+        downloader.quit();
+        assert!(worker.join().unwrap(), "the download should report failure");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(downloader.run(sleep()).is_err());
     }
 
     #[test]

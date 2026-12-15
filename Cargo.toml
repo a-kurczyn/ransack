@@ -11,7 +11,7 @@ rfd = "0.18"
 regex = "1"
 memchr = "2"
 ignore = "0.4"
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.31", features = ["process", "signal", "user"] }
 # Title bar on GNOME, which draws none for Wayland windows.
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2"] }
