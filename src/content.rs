@@ -1,6 +1,7 @@
 //! Line-by-line matching over a byte stream, with bounded memory.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read};
 
 use encoding_rs_io::DecodeReaderBytesBuilder;
@@ -81,13 +82,14 @@ pub fn scan_with(
     if let Some((regex, length)) = &matcher.bytes {
         return scan_bytes(reader, regex, *length, keep_going);
     }
-    let mut head = Vec::with_capacity(SNIFF);
-    (&mut reader).take(SNIFF as u64).read_to_end(&mut head)?;
+    let mut buffer = FileBuffer::new();
+    buffer.read_at_least(&mut reader, SNIFF)?;
+    let head = &buffer.data[..buffer.end.min(SNIFF)];
 
     let utf16 = head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]);
     if !utf16 && head.contains(&0) {
         return if binaries {
-            scan_strings(head.as_slice().chain(reader), matcher, keep_going)
+            scan_strings(buffer.data[..buffer.end].chain(reader), matcher, keep_going)
         } else {
             Ok(None)
         };
@@ -97,9 +99,8 @@ pub fn scan_with(
     } else {
         0
     };
-    let stream = io::Cursor::new(&head[skip..]).chain(reader);
-
     if utf16 {
+        let stream = buffer.data[..buffer.end].chain(reader);
         let decoded = DecodeReaderBytesBuilder::new().build(stream);
         // Offsets in the decoded text are not offsets in the file.
         let reader = BufReader::with_capacity(CHUNK, decoded);
@@ -109,8 +110,87 @@ pub fn scan_with(
             offset: skip as u64,
             line: 1,
         };
-        let reader = BufReader::with_capacity(CHUNK, stream);
+        buffer.pos = skip;
+        let reader = Buffered {
+            inner: reader,
+            buffer,
+        };
         scan_lines(reader, matcher, first, from, keep_going)
+    }
+}
+
+thread_local! {
+    static SPARE: Cell<Option<Box<[u8]>>> = const { Cell::new(None) };
+}
+
+/// The memory a file is read into. Each thread keeps one and uses it for every
+/// file: allocating and copying per file shows up in trees of small files.
+struct FileBuffer {
+    data: Box<[u8]>,
+    /// The bytes read and not yet consumed are `data[pos..end]`.
+    pos: usize,
+    end: usize,
+}
+
+impl FileBuffer {
+    fn new() -> Self {
+        let data = SPARE
+            .take()
+            .unwrap_or_else(|| vec![0; CHUNK].into_boxed_slice());
+        Self {
+            data,
+            pos: 0,
+            end: 0,
+        }
+    }
+
+    /// Reads until `wanted` bytes are held or the data ends.
+    fn read_at_least(&mut self, reader: &mut impl Read, wanted: usize) -> io::Result<()> {
+        while self.end < wanted {
+            match reader.read(&mut self.data[self.end..]) {
+                Ok(0) => break,
+                Ok(n) => self.end += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FileBuffer {
+    fn drop(&mut self) {
+        SPARE.set(Some(std::mem::take(&mut self.data)));
+    }
+}
+
+/// A `BufReader` over a [`FileBuffer`], which may already hold the start of
+/// the data.
+struct Buffered<R> {
+    inner: R,
+    buffer: FileBuffer,
+}
+
+impl<R: Read> Read for Buffered<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = self.fill_buf()?.read(out)?;
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl<R: Read> BufRead for Buffered<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        let b = &mut self.buffer;
+        if b.pos == b.end {
+            (b.pos, b.end) = (0, 0);
+            b.read_at_least(&mut self.inner, 1)?;
+        }
+        Ok(&b.data[b.pos..b.end])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.buffer.pos = (self.buffer.pos + amount).min(self.buffer.end);
     }
 }
 
@@ -739,6 +819,90 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Hands out a few bytes at a time, and is interrupted between them.
+    struct Trickle<'a> {
+        data: &'a [u8],
+        step: usize,
+        interrupt: bool,
+    }
+
+    impl Read for Trickle<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.interrupt = !self.interrupt;
+            if self.interrupt {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let n = self.data.len().min(out.len()).min(self.step);
+            out[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    /// Sizes on both sides of the binary check and of the buffer's end, with
+    /// a match at the start, across each edge and at the very end.
+    #[test]
+    fn reading_into_the_shared_buffer_loses_nothing() {
+        let m = Matcher::content("needle", false, Syntax::Plain).unwrap();
+        let sizes = [
+            6,
+            SNIFF - 1,
+            SNIFF,
+            SNIFF + 1,
+            CHUNK - 1,
+            CHUNK,
+            CHUNK + 1,
+            2 * CHUNK + 17,
+        ];
+        for bom in [&b""[..], b"\xEF\xBB\xBF"] {
+            for size in sizes {
+                let places = [0, size / 2, SNIFF - 3, CHUNK - 3, size - 6];
+                for at in places.into_iter().filter(|at| at + 6 <= size) {
+                    let mut text: Vec<u8> = (0..size)
+                        .map(|i| if i % 61 == 60 { b'\n' } else { b'.' })
+                        .collect();
+                    text[at..at + 6].copy_from_slice(b"needle");
+                    let from = Resume { offset: 0, line: 1 };
+                    let expected = scan_lines(text.as_slice(), &m, false, from, &|| true).unwrap();
+                    assert!(expected.is_some());
+                    let data = [bom, &text].concat();
+                    let whole = scan(data.as_slice(), &m, &|| true).unwrap();
+                    assert_eq!(whole, expected, "size {size}, match at {at}");
+                    for step in [1000, CHUNK - 1] {
+                        let reader = Trickle {
+                            data: &data,
+                            step,
+                            interrupt: false,
+                        };
+                        let pieces = scan(reader, &m, &|| true).unwrap();
+                        assert_eq!(pieces, expected, "size {size}, match at {at}, step {step}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The buffer is reused, so a file must never see what the last one held.
+    #[test]
+    fn a_file_does_not_see_the_one_before_it() {
+        let long = b"needle\n".repeat(CHUNK);
+        assert!(run(&long, "needle").is_some());
+        assert_eq!(run(b"", "needle"), None);
+        assert_eq!(run(b"nee", "needle"), None);
+        assert!(run(&long, "needle").is_some());
+        assert_eq!(run(b"\0binary", "needle"), None);
+        assert_eq!(run(b"short\nneedle", "needle").unwrap().hits, 1);
+    }
+
+    #[test]
+    fn where_an_early_stop_resumes_counts_the_byte_order_mark() {
+        let m = Matcher::content("needle", false, Syntax::Plain).unwrap();
+        let data = b"\xEF\xBB\xBFone\ntwo\nneedle\n";
+        let found = scan_with(&data[..], &m, false, true, &|| true).unwrap();
+        let at = found.unwrap().partial.unwrap();
+        assert_eq!((at.offset, at.line), (11, 3));
     }
 
     #[test]
