@@ -2,6 +2,7 @@
 
 use regex::bytes::Regex as ByteRegex;
 use regex::{Regex, RegexBuilder};
+use regex_syntax::hir::literal::{ExtractKind, Extractor};
 use regex_syntax::hir::{
     Class, ClassBytes, ClassBytesRange, ClassUnicode, ClassUnicodeRange, Hir, HirKind, Look,
 };
@@ -67,6 +68,9 @@ pub struct Matcher {
     pub(crate) lines: Option<ByteRegex>,
     /// As `lines`, for a regular expression. Only for text that is valid UTF-8.
     pub(crate) block: Option<ByteRegex>,
+    /// Finds plain text that every match of `block` ends with, where there is
+    /// such a thing. Much quicker to look for than the expression itself.
+    pub(crate) suffix: Option<ByteRegex>,
     boolean: bool,
     /// Per term: whether its matches should be counted and highlighted.
     pub(crate) wanted: Vec<bool>,
@@ -101,6 +105,9 @@ impl Matcher {
         };
         if syntax == Syntax::Regex {
             matcher.block = block_filter(pattern, ignore_case);
+            if matcher.block.is_some() {
+                matcher.suffix = suffix_filter(pattern, ignore_case);
+            }
         }
         matcher.raw = match syntax {
             Syntax::Plain => raw_filter(&[pattern.to_owned()], ignore_case),
@@ -133,6 +140,7 @@ impl Matcher {
             raw: None,
             lines: None,
             block: None,
+            suffix: None,
             boolean: false,
             wanted: Vec::new(),
             expr: Expr::Term(0),
@@ -180,10 +188,31 @@ impl Matcher {
             raw: None,
             lines: None,
             block: None,
+            suffix: None,
             boolean: syntax == Syntax::Boolean,
             wanted,
             expr,
         })
+    }
+
+    /// Where the next line worth trying starts in `block`, which holds whole
+    /// lines of valid UTF-8. `filter` is `self.block`.
+    pub(crate) fn next_line(&self, filter: &ByteRegex, block: &[u8]) -> Option<usize> {
+        let start_of = |at: usize| memchr::memrchr(b'\n', &block[..at]).map_or(0, |i| i + 1);
+        let Some(suffix) = &self.suffix else {
+            return filter.find(block).map(|m| start_of(m.start()));
+        };
+        let mut from = 0;
+        while let Some(m) = suffix.find_at(block, from) {
+            let start = start_of(m.start());
+            let end =
+                memchr::memchr(b'\n', &block[m.end()..]).map_or(block.len(), |i| m.end() + i + 1);
+            if filter.is_match(&block[start..end]) {
+                return Some(start);
+            }
+            from = end;
+        }
+        None
     }
 
     /// Whether a scan may end at the first match. A boolean search needs the
@@ -245,6 +274,30 @@ fn block_filter(pattern: &str, ignore_case: bool) -> Option<ByteRegex> {
         return None;
     }
     ByteRegex::new(&within_a_line(hir).to_string()).ok()
+}
+
+/// Finds the ASCII strings one of which ends every match of `pattern`, if
+/// there are a few of them and none is very short.
+fn suffix_filter(pattern: &str, ignore_case: bool) -> Option<ByteRegex> {
+    let hir = regex_syntax::ParserBuilder::new()
+        .case_insensitive(ignore_case)
+        .build()
+        .parse(pattern)
+        .ok()?;
+    let mut extractor = Extractor::new();
+    extractor.kind(ExtractKind::Suffix);
+    let found = extractor.extract(&hir);
+    let literals = found.literals()?;
+    let usable = |l: &[u8]| l.len() >= 2 && l.is_ascii() && !l.contains(&b'\n');
+    if literals.is_empty() || literals.len() > 32 || !literals.iter().all(|l| usable(l.as_bytes()))
+    {
+        return None;
+    }
+    let forms: Vec<String> = literals
+        .iter()
+        .map(|l| regex::escape(std::str::from_utf8(l.as_bytes()).unwrap_or_default()))
+        .collect();
+    ByteRegex::new(&forms.join("|")).ok()
 }
 
 /// The same expression, unable to match across a newline.

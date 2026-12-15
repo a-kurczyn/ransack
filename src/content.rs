@@ -468,11 +468,7 @@ fn lines_part(
             }
             if valid > 0 {
                 let block = &chunk[..valid];
-                let found = filter.find(block);
-                let skip = match &found {
-                    Some(m) => memrchr(b'\n', &block[..m.start()]).map_or(0, |at| at + 1),
-                    None => block.len(),
-                };
+                let skip = matcher.next_line(filter, block).unwrap_or(block.len());
                 number += memchr_iter(b'\n', &block[..skip]).count() as u64;
                 reader.consume(skip);
                 offset += skip as u64;
@@ -698,6 +694,10 @@ mod tests {
             r"\W",
             "x*",
             "foo|bar",
+            r"\wfoo",
+            r"\s+end",
+            r"o(o|bar)",
+            r"\wSUSPEND\b",
             r"(?-m)^foo",
             r"(?m)foo$",
             "(?i)foo",
