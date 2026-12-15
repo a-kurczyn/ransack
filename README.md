@@ -67,7 +67,7 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 
 ## Installing
 
-### Download
+### AppImage
 
 Get `Ransack-<version>-x86_64.AppImage` from the [Releases](../../releases) page, make it
 executable and run it:
@@ -84,6 +84,45 @@ OpenGL and glibc come from the system.
 
 On GNOME and other desktops the app runs, but the hotkey and file manager integration are KDE
 only, and GNOME has had little testing.
+
+### Fedora
+
+Ransack is packaged for Fedora 43 and newer in a
+[COPR repository](https://copr.fedorainfracloud.org/coprs/akurczyn/ransack/), which also brings
+its updates through the usual system updates:
+
+```sh
+sudo dnf copr enable akurczyn/ransack
+sudo dnf install ransack
+```
+
+`sudo dnf remove ransack` removes it.
+
+### Debian and Ubuntu
+
+Download the `.deb` file from the latest [release](../../releases/latest) and install it
+(Debian 12, Ubuntu 22.04 or newer):
+
+```sh
+sudo apt install ./ransack_*_amd64.deb
+```
+
+To update, install the newer `.deb` the same way; `sudo apt remove ransack` removes it.
+
+### Arch Linux
+
+Build and install the package with the PKGBUILD in this repository:
+
+```sh
+git clone https://github.com/a-kurczyn/ransack.git
+cd ransack/packaging/aur
+makepkg -sri
+```
+
+It builds the latest release from its tagged source; `sudo pacman -Rns ransack` removes it.
+
+The packages add Ransack to the application menu. The Meta+Shift+F hotkey, the Dolphin entry and
+taking KFind's place come from `packaging/install.sh`, described below, which uses the AppImage.
 
 ### Build and integrate with KDE Plasma
 

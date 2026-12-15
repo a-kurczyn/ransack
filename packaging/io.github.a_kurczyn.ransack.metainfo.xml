@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.a_kurczyn.ransack</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Ransack</name>
+  <summary>Find files by name or contents</summary>
+  <developer id="io.github.a_kurczyn">
+    <name>Alejandro Kurczyn</name>
+  </developer>
+  <description>
+    <p>
+      Ransack finds files by name, by contents, or both, without building an
+      index first.
+    </p>
+    <ul>
+      <li>Plain, wildcard, boolean, regular expression and hex searches</li>
+      <li>Reads PDF and office documents, and optionally binaries and archives</li>
+      <li>Filters by size, date, owner, group and permissions</li>
+      <li>Shows the matching lines of each result</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">ransack.desktop</launchable>
+  <provides>
+    <binary>ransack</binary>
+  </provides>
+  <url type="homepage">https://github.com/a-kurczyn/ransack</url>
+  <url type="bugtracker">https://github.com/a-kurczyn/ransack/issues</url>
+  <url type="donation">https://paypal.me/akurczyn</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Search results with the matching lines</caption>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.0/docs/screenshot.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Advanced search options</caption>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.0/docs/advanced.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-14"/>
+  </releases>
+</component>

@@ -1,0 +1,15 @@
+Package: ransack
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Alejandro Kurczyn <335237751+a-kurczyn@users.noreply.github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libegl1, hicolor-icon-theme
+Recommends: xdg-utils, libegl-mesa0
+Section: utils
+Priority: optional
+Homepage: https://github.com/a-kurczyn/ransack
+Description: find files by name or contents
+ Ransack finds files by name, by contents, or both, with plain, wildcard,
+ boolean, regular expression and hex searches. It reads inside PDF and
+ office documents and, if asked, inside binaries and archives, and filters
+ by size, date, owner, group and permissions.

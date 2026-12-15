@@ -1,0 +1,37 @@
+.TH RANSACK 1 "2026-12-14" "Ransack 1.0.0" "User Commands"
+.SH NAME
+ransack \- find files by name or contents
+.SH SYNOPSIS
+.B ransack
+.RI [ PATH ]
+.SH DESCRIPTION
+.B Ransack
+is a window for finding files by name, by contents, or both, with plain,
+wildcard, boolean, regular expression and hex searches. It reads inside
+PDF and office documents and, if asked, inside binaries and archives, and
+filters by size, date, owner, group and permissions.
+.PP
+.I PATH
+is the folder to start in. It may be a
+.B file://
+URL, or a file, which means its folder.
+.PP
+The
+.B ?
+button in the window describes what can be typed in each kind of search.
+.SH FILES
+.TP
+.I ~/.config/ransack/settings.json
+Settings, column layout and recent searches. Delete it to go back to the
+defaults.
+.SH ENVIRONMENT
+.TP
+.B TMPDIR
+Where large archives found inside archives are unpacked while searched;
+.I /var/tmp
+if unset.
+.TP
+.B TERMINAL
+Terminal opened by \(dqShell here\(dq when KDE names none.
+.SH BUGS
+https://github.com/a\-kurczyn/ransack/issues
