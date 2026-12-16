@@ -30,15 +30,26 @@
   <screenshots>
     <screenshot type="default">
       <caption>Search results with the matching lines</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.1/docs/screenshot.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.2/docs/screenshot.png</image>
     </screenshot>
     <screenshot>
       <caption>Advanced search options</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.1/docs/advanced.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.2/docs/advanced.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.2" date="2026-12-15">
+      <description>
+        <ul>
+          <li>Regular expression searches are about four times faster</li>
+          <li>Much faster searches inside binary files, and for words with accents or non-Latin letters</li>
+          <li>Boolean searches stop reading a file as soon as they know whether it matches</li>
+          <li>Matches on very long lines are no longer counted twice</li>
+          <li>The status bar shows how many files were checked, without a size</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-15">
       <description>
         <ul>
