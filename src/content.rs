@@ -14,6 +14,21 @@ pub mod split;
 /// Lines longer than this are matched in pieces, which overlap by as much as
 /// [`Matcher::overlap`] says.
 const MAX_SEGMENT: usize = 1 << 20;
+/// The longest line that is read whole, for searches that cannot take it in
+/// pieces. A file with a longer one is reported as not searched.
+const MAX_LINE: usize = if cfg!(test) { 8 << 20 } else { 1 << 30 };
+
+/// How long a line may get before it is cut, or given up on.
+fn longest(matcher: &Matcher) -> usize {
+    match matcher.overlap {
+        Some(_) => MAX_SEGMENT,
+        None => MAX_LINE,
+    }
+}
+
+fn too_long() -> io::Error {
+    io::Error::other("a line is too long to search with this expression")
+}
 /// Matching lines kept per file for the preview; `hits` counts all matches.
 const MAX_LINES: usize = 200;
 const SNIPPET: usize = 300;
@@ -243,6 +258,8 @@ struct Strings<'a> {
     previous: u8,
     /// Offset of the next byte.
     at: u64,
+    /// Set when a run outgrew what can be searched.
+    too_long: bool,
 }
 
 impl Strings<'_> {
@@ -251,7 +268,7 @@ impl Strings<'_> {
             let at = self.at;
             if !breaks_text(b) {
                 self.single.push(b, at);
-                if self.single.bytes.len() >= MAX_SEGMENT {
+                if self.single.bytes.len() >= longest(self.matcher) {
                     self.cut(0);
                 }
             } else if !self.single.bytes.is_empty() {
@@ -261,7 +278,7 @@ impl Strings<'_> {
                 let parity = (at % 2) as usize;
                 if b == 0 && printable(self.previous) {
                     self.wide[parity].push(self.previous, at - 1);
-                    if self.wide[parity].bytes.len() >= MAX_SEGMENT {
+                    if self.wide[parity].bytes.len() >= longest(self.matcher) {
                         self.cut(1 + parity);
                     }
                 } else if !self.wide[parity].bytes.is_empty() {
@@ -280,8 +297,13 @@ impl Strings<'_> {
             0 => (&mut self.single, 1),
             n => (&mut self.wide[n - 1], 2),
         };
+        let Some(overlap) = self.matcher.overlap else {
+            self.too_long = true;
+            run.bytes.clear();
+            return;
+        };
         let bytes = &run.bytes;
-        let mut keep = bytes.len() - self.matcher.overlap;
+        let mut keep = bytes.len() - overlap;
         while keep < bytes.len() && bytes[keep] & 0xC0 == 0x80 {
             keep += 1;
         }
@@ -385,6 +407,7 @@ fn strings_part(
         wide: Default::default(),
         previous: 0,
         at: start,
+        too_long: false,
     };
     let filter = matcher.raw.as_ref();
     // Set while going through a stretch with no place to cut it.
@@ -451,6 +474,9 @@ fn strings_part(
         }
     }
     strings.flush_all();
+    if strings.too_long {
+        return Err(too_long());
+    }
     Ok(Part {
         found: strings.found,
         seen: strings.seen,
@@ -638,7 +664,7 @@ fn lines_part(
         if buf.is_empty() {
             line_start = offset;
         }
-        let room = (MAX_SEGMENT - buf.len()) as u64;
+        let room = (longest(matcher) - buf.len()) as u64;
         let read = (&mut reader).take(room).read_until(b'\n', &mut buf)?;
         if buf.is_empty() {
             break;
@@ -647,7 +673,7 @@ fn lines_part(
         valid = valid.saturating_sub(read);
         offset += read as u64;
         let line = number;
-        let complete = buf.ends_with(b"\n") || read == 0 || buf.len() < MAX_SEGMENT;
+        let complete = buf.ends_with(b"\n") || read == 0 || buf.len() < longest(matcher);
         if complete {
             let mut end = buf.len();
             while end > 0 && matches!(buf[end - 1], b'\n' | b'\r') {
@@ -666,10 +692,15 @@ fn lines_part(
             );
             covered.fill(0);
             buf.clear();
+            // One very long line should not hold its memory for the rest.
+            buf.shrink_to(4 * MAX_SEGMENT);
             number += 1;
         } else {
             // Keep the tail for the next round, starting on a UTF-8 boundary.
-            let mut keep = buf.len() - matcher.overlap;
+            let Some(overlap) = matcher.overlap else {
+                return Err(too_long());
+            };
+            let mut keep = buf.len() - overlap;
             while keep < buf.len() && buf[keep] & 0xC0 == 0x80 {
                 keep += 1;
             }
@@ -1319,6 +1350,7 @@ mod tests {
         Matcher::content("xyxy", false, Syntax::Plain)
             .unwrap()
             .overlap
+            .unwrap()
     }
 
     /// However long the search text is, a match sitting on a cut is found.
@@ -1353,6 +1385,56 @@ mod tests {
                 let found = scan_with(data.as_slice(), &m, true, false, &|| true).unwrap();
                 assert_eq!(found.map_or(0, |f| f.hits), 1, "wide {wide}, shift {shift}");
             }
+        }
+    }
+
+    fn regex_hits(data: &[u8], pattern: &str, binaries: bool) -> u64 {
+        let m = Matcher::content(pattern, false, Syntax::Regex).unwrap();
+        let found = scan_with(data, &m, binaries, false, &|| true).unwrap();
+        found.map_or(0, |found| found.hits)
+    }
+
+    #[test]
+    fn huge_line_match_with_far_apart_ends_is_found() {
+        let mut data = vec![b'.'; 3 * MAX_SEGMENT];
+        data[100..105].copy_from_slice(b"start");
+        data[2 * MAX_SEGMENT + 500..2 * MAX_SEGMENT + 503].copy_from_slice(b"end");
+        assert_eq!(regex_hits(&data, "start.*end", false), 1);
+        let binary = [&[0, 1][..], &data, &[1, 2]].concat();
+        assert_eq!(regex_hits(&binary, "start.*end", true), 1);
+    }
+
+    #[test]
+    fn huge_line_open_match_is_counted_once() {
+        let mut data = vec![b'.'; 3 * MAX_SEGMENT];
+        data[MAX_SEGMENT - 6000..MAX_SEGMENT + 6000].fill(b'q');
+        assert_eq!(regex_hits(&data, "q+", false), 1);
+    }
+
+    /// Never a quiet wrong answer: what cannot be searched is an error.
+    #[test]
+    fn a_line_too_long_to_search_whole_is_an_error() {
+        let data = vec![b'.'; MAX_LINE + 10];
+        let m = Matcher::content("start.*end", false, Syntax::Regex).unwrap();
+        assert!(scan(data.as_slice(), &m, &|| true).is_err());
+        let binary = [&[0, 1][..], &data].concat();
+        assert!(scan_with(binary.as_slice(), &m, true, false, &|| true).is_err());
+        let plain = Matcher::content("start", false, Syntax::Plain).unwrap();
+        assert!(scan(data.as_slice(), &plain, &|| true).unwrap().is_none());
+    }
+
+    /// Where a line is cut is neither the start nor the end of anything.
+    #[test]
+    fn huge_line_cuts_are_not_line_or_word_edges() {
+        for overlap in [15, 4096] {
+            let cut = MAX_SEGMENT - overlap;
+            let mut data = vec![b'x'; 2 * MAX_SEGMENT];
+            data[cut..cut + 3].copy_from_slice(b"foo");
+            data[cut + 3] = b'.';
+            assert_eq!(regex_hits(&data, "^foo", false), 0, "^ {overlap}");
+            assert_eq!(regex_hits(&data, r"\bfoo", false), 0, "\\b {overlap}");
+            data[MAX_SEGMENT - 3..MAX_SEGMENT].copy_from_slice(b"bar");
+            assert_eq!(regex_hits(&data, "bar$", false), 0, "$ {overlap}");
         }
     }
 

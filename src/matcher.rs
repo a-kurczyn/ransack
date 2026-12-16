@@ -90,9 +90,10 @@ pub struct Matcher {
     /// Finds plain text that every match of `block` ends with, where there is
     /// such a thing. Much quicker to look for than the expression itself.
     pub(crate) suffix: Option<ByteRegex>,
-    /// How much of one piece of a very long line is searched again with the
-    /// next, so that a match on the cut is seen whole.
-    pub(crate) overlap: usize,
+    /// Set when a very long line can be searched in pieces without changing
+    /// what is found, to how much of one piece is searched again with the
+    /// next. Otherwise the line has to be searched whole.
+    pub(crate) overlap: Option<usize>,
     boolean: bool,
     /// Per term: whether its matches should be counted and highlighted.
     pub(crate) wanted: Vec<bool>,
@@ -125,8 +126,7 @@ impl Matcher {
             Syntax::Boolean => boolean_terms(pattern)?
                 .iter()
                 .map(|term| overlap_for(&regex::escape(term), ignore_case))
-                .max()
-                .unwrap_or(OPEN_OVERLAP),
+                .try_fold(0, |longest, overlap| Some(longest.max(overlap?))),
             _ => overlap_for(&regex::escape(pattern), ignore_case),
         };
         matcher.lines = match syntax {
@@ -173,7 +173,7 @@ impl Matcher {
             lines: None,
             block: None,
             suffix: None,
-            overlap: OPEN_OVERLAP,
+            overlap: None,
             boolean: false,
             wanted: Vec::new(),
             expr: Expr::Term(0),
@@ -222,7 +222,7 @@ impl Matcher {
             lines: None,
             block: None,
             suffix: None,
-            overlap: OPEN_OVERLAP,
+            overlap: None,
             boolean: syntax == Syntax::Boolean,
             wanted,
             expr,
@@ -286,19 +286,22 @@ fn boolean_terms(pattern: &str) -> Result<Vec<String>, String> {
     Ok(parser.terms)
 }
 
-/// The overlap for expressions whose matches have no longest length.
-const OPEN_OVERLAP: usize = 4096;
-
-/// The longest a match of `pattern` can be, plus room for the character after
-/// it (`\b` looks at that) and for moving a cut to a character boundary.
-fn overlap_for(pattern: &str, ignore_case: bool) -> usize {
-    let longest = regex_syntax::ParserBuilder::new()
+/// The longest a match of `pattern` can be, plus room for moving a cut to a
+/// character boundary. `None` if matches have no longest length, or if the
+/// expression looks at what is around them, as `^`, `$` and `\b` do: a cut
+/// would pass for the start or the end of the line.
+fn overlap_for(pattern: &str, ignore_case: bool) -> Option<usize> {
+    let hir = regex_syntax::ParserBuilder::new()
         .case_insensitive(ignore_case)
         .build()
         .parse(pattern)
-        .ok()
-        .and_then(|hir| hir.properties().maximum_len());
-    longest.map_or(OPEN_OVERLAP, |bytes| (bytes + 12).min(512 << 10))
+        .ok()?;
+    let properties = hir.properties();
+    if !properties.look_set().is_empty() {
+        return None;
+    }
+    let overlap = properties.maximum_len()? + 12;
+    (overlap <= 512 << 10).then_some(overlap)
 }
 
 /// One expression that finds any of the terms in text that has not been
