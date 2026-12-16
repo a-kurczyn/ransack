@@ -4,8 +4,9 @@ A file search app for Linux that finds files by name, by contents, or both. It d
 pre-generated indexes or databases: every search reads the files as they are at that moment, so
 there is nothing to build or keep up to date.
 
-In our tests it searched file contents over 200 times faster than KFind, on source code already
-in the system's cache.
+In our tests it is as fast as ripgrep on the Linux kernel and several times faster on large files,
+with identical results, and over 10 times faster than grep and 200 times faster than KFind. All
+measured on files already in the system's cache.
 
 Ransack is a homage to [Agent Ransack](https://www.mythicsoft.com/agentransack/), a very useful
 Windows application by Mythicsoft. It will be maintained until the original author decides to
