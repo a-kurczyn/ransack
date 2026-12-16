@@ -78,7 +78,6 @@ pub fn scan_with(
     first: bool,
     keep_going: &dyn Fn() -> bool,
 ) -> io::Result<Option<Matches>> {
-    let first = first && matcher.stops_early();
     if let Some((regex, length)) = &matcher.bytes {
         return scan_bytes(reader, regex, *length, keep_going);
     }
@@ -498,6 +497,8 @@ fn lines_part(
     let mut offset = from.offset;
     let mut line_start = offset;
     let mut hit = None;
+    // Terms found as of the last look at whether the file is settled.
+    let mut known_before = 0;
     let mut iterations = 0u32;
     // Bytes of a block that holds a match, still to be gone through by line.
     let mut by_line = 0;
@@ -621,20 +622,35 @@ fn lines_part(
                 break;
             }
         }
-        if first && !found.lines.is_empty() {
+        // Settled only by a line with a term on it. Resuming at the first such
+        // line finds every term again.
+        let known = seen.iter().filter(|&&s| s).count();
+        if known > 0 && known != known_before {
+            known_before = known;
             let at = *hit.get_or_insert(Resume {
                 offset: line_start,
                 line,
             });
-            if matcher.satisfied(&seen) {
-                return Ok(Part {
-                    found: Matches {
-                        partial: Some(at),
-                        ..Matches::default()
-                    },
-                    seen,
-                    next_line: number,
-                });
+            match matcher.settled(&seen) {
+                Some(true) if first => {
+                    return Ok(Part {
+                        found: Matches {
+                            partial: Some(at),
+                            ..Matches::default()
+                        },
+                        seen,
+                        next_line: number,
+                    });
+                }
+                // Nothing further can make it match.
+                Some(false) => {
+                    return Ok(Part {
+                        found,
+                        seen,
+                        next_line: number,
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -1085,6 +1101,35 @@ mod tests {
                         assert_eq!(run(&fast), run(&slow), "{round} {pattern} {fold} {first}");
                     }
                 }
+            }
+        }
+    }
+
+    /// A boolean search stops once the rest of the file cannot change the
+    /// answer, and resuming at the first line with a term gives the full one.
+    #[test]
+    fn boolean_stops_once_settled() {
+        let data = b"zero\nbeta one\nalpha\nbeta\nalpha beta\ngamma\n";
+        for pattern in [
+            "alpha AND beta",
+            "alpha OR gamma",
+            "alpha NOT gamma",
+            "NOT delta",
+            "beta NOT alpha",
+            "(alpha OR delta) AND NOT zero",
+            "delta OR NOT alpha",
+        ] {
+            let m = Matcher::content(pattern, false, Syntax::Boolean).unwrap();
+            let whole = scan(&data[..], &m, &|| true).unwrap();
+            let early = scan_with(&data[..], &m, false, true, &|| true).unwrap();
+            match (&whole, &early) {
+                (Some(whole), Some(early)) if early.partial.is_some() => {
+                    let at = early.partial.unwrap();
+                    let rest = &data[at.offset as usize..];
+                    let resumed = scan_rest(rest, &m, at, &|| true).unwrap();
+                    assert_eq!(resumed.as_ref(), Some(whole), "{pattern}");
+                }
+                _ => assert_eq!(whole, early, "{pattern}"),
             }
         }
     }

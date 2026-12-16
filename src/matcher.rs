@@ -41,6 +41,25 @@ impl Expr {
         }
     }
 
+    /// The value whatever the terms not found yet turn out to be, if that is
+    /// already settled. Found terms stay found.
+    fn settled(&self, found: &[bool]) -> Option<bool> {
+        match self {
+            Expr::Term(i) => found[*i].then_some(true),
+            Expr::Not(e) => e.settled(found).map(|v| !v),
+            Expr::And(a, b) => match (a.settled(found), b.settled(found)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            Expr::Or(a, b) => match (a.settled(found), b.settled(found)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+        }
+    }
+
     /// Marks the terms that are wanted, as opposed to excluded.
     fn mark_wanted(&self, negated: bool, wanted: &mut [bool]) {
         match self {
@@ -216,10 +235,16 @@ impl Matcher {
         None
     }
 
-    /// Whether a scan may end at the first match. A boolean search needs the
-    /// rest of the file.
+    /// Whether a scan of a large file in pieces may end at the first match. A
+    /// boolean search needs the rest of the file, as the pieces before the one
+    /// that settles it may hold some of its terms.
     pub(crate) fn stops_early(&self) -> bool {
         !self.boolean
+    }
+
+    /// Whether the file matches, if the rest of it cannot change that.
+    pub(crate) fn settled(&self, found: &[bool]) -> Option<bool> {
+        self.expr.settled(found)
     }
 
     /// Whether this searches for raw bytes.

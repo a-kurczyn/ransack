@@ -251,7 +251,10 @@ mod tests {
         file.write_all(data).unwrap();
         let matcher = Matcher::content(pattern, true, syntax).unwrap();
         for first in [false, true] {
-            let whole = scan_with(data, &matcher, true, first, &|| true).unwrap();
+            // Pieces cannot settle a boolean search early: each sees only
+            // its own terms.
+            let early = first && matcher.stops_early();
+            let whole = scan_with(data, &matcher, true, early, &|| true).unwrap();
             for piece in [1, 7, 100, 5000, 1 << 30] {
                 for limit in [1, 4] {
                     let busy = AtomicUsize::new(1);
