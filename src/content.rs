@@ -1023,6 +1023,72 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    /// The byte filter for terms that are not ASCII must find what going
+    /// line by line finds, in UTF-8 and in Windows-1252.
+    #[test]
+    fn non_ascii_terms_give_the_same_results() {
+        let pieces: &[&[u8]] = &[
+            "Шерлок Холмс".as_bytes(),
+            "шерлок".as_bytes(),
+            b"caf\xE9 au lait",
+            b"CAF\xC9",
+            "café".as_bytes(),
+            "CAFÉ x".as_bytes(),
+            b"M\xFCller",
+            b"M\xDCLLER",
+            "Müller".as_bytes(),
+            b"plain text",
+            b"",
+            "ШЕРЛОК\r".as_bytes(),
+            b"\xC3",
+            b"\xE9\xC3\xA9",
+            "Ωmega ω".as_bytes(),
+            b"\x8A\x9A",
+            "Šš ſ K".as_bytes(),
+            b"stra\xDFe",
+            "STRASSE".as_bytes(),
+        ];
+        let mut state = 0x1234_5678_9ABC_DEF1u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize
+        };
+        for round in 0..20 {
+            let mut data = Vec::new();
+            for _ in 0..(1 + next() % 3000) {
+                data.extend_from_slice(pieces[next() % pieces.len()]);
+                data.extend_from_slice(if next() % 3 == 0 { b"\r\n" } else { b"\n" });
+            }
+            for (pattern, syntax) in [
+                ("Шерлок", Syntax::Plain),
+                ("café", Syntax::Plain),
+                ("müller", Syntax::Plain),
+                ("š", Syntax::Plain),
+                ("straße", Syntax::Plain),
+                ("Шерлок AND café", Syntax::Boolean),
+                ("ω NOT café", Syntax::Boolean),
+                ("s K", Syntax::Plain),
+            ] {
+                for fold in [false, true] {
+                    let fast = Matcher::content(pattern, fold, syntax).unwrap();
+                    assert!(fast.lines.is_some(), "{pattern}");
+                    let mut slow = fast.clone();
+                    slow.lines = None;
+                    for first in [false, true] {
+                        let run = |m: &Matcher| {
+                            let reader = BufReader::with_capacity(4096, data.as_slice());
+                            let from = Resume { offset: 0, line: 1 };
+                            scan_lines(reader, m, first, from, &|| true).unwrap()
+                        };
+                        assert_eq!(run(&fast), run(&slow), "{round} {pattern} {fold} {first}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn skips_binary() {
         assert!(run(b"foo\0foo", "foo").is_none());

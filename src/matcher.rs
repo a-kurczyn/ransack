@@ -248,16 +248,56 @@ fn boolean_terms(pattern: &str) -> Result<Vec<String>, String> {
 }
 
 /// One expression that finds any of the terms in text that has not been
-/// decoded. Only for ASCII terms, which read the same in UTF-8 and Latin-1.
+/// decoded, wherever a line holding it could match: in UTF-8, and in the
+/// Windows-1252 that lines which are not UTF-8 are read as. `None` only if the
+/// expression cannot be built.
 fn line_filter(terms: &[String], ignore_case: bool) -> Option<ByteRegex> {
-    if !terms.iter().all(|term| term.is_ascii()) {
-        return None;
+    let mut forms = Vec::new();
+    for term in terms {
+        // ASCII reads the same in both, and this also finds the UTF-8 of the
+        // characters that ignoring case adds.
+        let fold = if ignore_case { "i" } else { "-i" };
+        forms.push(format!("(?{fold}:{})", regex::escape(term)));
+        if !term.is_ascii()
+            && let Some(latin) = windows_1252_form(term, ignore_case)
+        {
+            forms.push(latin);
+        }
     }
-    let forms: Vec<String> = terms.iter().map(|term| regex::escape(term)).collect();
-    regex::bytes::RegexBuilder::new(&forms.join("|"))
-        .case_insensitive(ignore_case)
-        .build()
-        .ok()
+    ByteRegex::new(&forms.join("|")).ok()
+}
+
+/// The bytes `term` can be in Windows-1252, each character in any case that
+/// encoding has when `ignore_case`. `None` when some character is not in it.
+fn windows_1252_form(term: &str, ignore_case: bool) -> Option<String> {
+    let mut form = String::from("(?-u:");
+    for c in term.chars() {
+        let mut class = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+        if ignore_case {
+            class.case_fold_simple();
+        }
+        let mut bytes = Vec::new();
+        for range in class.iter() {
+            for v in range.start()..=range.end() {
+                let mut utf8 = [0; 4];
+                let text: &str = v.encode_utf8(&mut utf8);
+                let (encoded, _, unmappable) = encoding_rs::WINDOWS_1252.encode(text);
+                if !unmappable && encoded.len() == 1 {
+                    bytes.push(encoded[0]);
+                }
+            }
+        }
+        if bytes.is_empty() {
+            return None;
+        }
+        form.push('[');
+        for b in bytes {
+            form.push_str(&format!("\\x{b:02X}"));
+        }
+        form.push(']');
+    }
+    form.push(')');
+    Some(form)
 }
 
 /// A regular expression that finds, in a block of whole UTF-8 lines, every line
