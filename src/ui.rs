@@ -1893,8 +1893,12 @@ fn advanced(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::I
     ui.add_space(6.0);
     ui.group(|ui| {
         ui.set_width(ui.available_width());
-        let wide = ui.available_width() >= 1180.0;
-        ui.horizontal_top(|ui| {
+        // All in one row if it fits, which also depends on the language.
+        let available = ui.available_width();
+        let measured = ui.scope_id().with(("one row needs", lang::current()));
+        let needed = ui.data(|d| d.get_temp(measured)).unwrap_or(1180.0_f32);
+        let wide = available >= needed;
+        let top = ui.horizontal_top(|ui| {
             syntax_grid(ui, settings);
             ui.add_space(24.0);
             egui::Grid::new("dates")
@@ -1910,6 +1914,11 @@ fn advanced(ui: &mut egui::Ui, settings: &mut Settings, fields: &mut Vec<egui::I
                 enter |= attribute_grid(ui, settings, fields);
             }
         });
+        let width = top.response.rect.width();
+        if wide && width > available + 0.5 {
+            ui.data_mut(|d| d.insert_temp(measured, width));
+            ui.ctx().request_repaint();
+        }
         if !wide {
             ui.add_space(6.0);
             enter |= attribute_grid(ui, settings, fields);
