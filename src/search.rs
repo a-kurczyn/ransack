@@ -548,14 +548,43 @@ impl Run<'_> {
             return;
         }
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy();
+        // When the file is going to be opened whatever its metadata says, the
+        // metadata is taken from the open file: no second walk of the path.
+        let q = self.query;
+        let opens_anyway = q.content.is_some()
+            && q.min_size.is_none()
+            && q.max_size.is_none()
+            && q.modified.from.is_none()
+            && q.modified.until.is_none()
+            && q.created.from.is_none()
+            && q.created.until.is_none()
+            && q.accessed.from.is_none()
+            && q.accessed.until.is_none()
+            && q.owner.is_none()
+            && q.group.is_none()
+            && q.permissions.is_none()
+            && !q.skips_contents(&name)
+            && q.name.as_ref().is_none_or(|m| m.is_match(&name));
+        if opens_anyway
+            && let Ok(file) = open(path)
+            && let Ok(meta) = file.metadata()
+            && meta.is_file()
+        {
+            return self.visit_file_with(path, &name, &meta, Some(file));
+        }
         let meta = match entry.metadata() {
             Ok(m) => m,
             Err(e) => return self.unreadable(path, None, 0, Facts::default(), e.to_string()),
         };
-        self.visit_file(path, &entry.file_name().to_string_lossy(), &meta);
+        self.visit_file(path, &name, &meta);
     }
 
     fn visit_file(&self, path: &Path, name: &str, meta: &Metadata) {
+        self.visit_file_with(path, name, meta, None);
+    }
+
+    fn visit_file_with(&self, path: &Path, name: &str, meta: &Metadata, opened: Option<File>) {
         let (size, facts) = (meta.len(), Facts::of(meta));
         self.count(size);
 
@@ -570,11 +599,14 @@ impl Run<'_> {
                 Some(matcher) if self.splits(name, size, matcher) => self
                     .split_scan(path, size, matcher, None)
                     .map_err(|e| e.to_string()),
-                Some(matcher) => open(path).map_err(|e| e.to_string()).and_then(|file| {
-                    let limit = if size > 0 { size } else { u64::MAX };
-                    let first = self.query.first_only;
-                    self.search_stream(name, file.take(limit), matcher, first)
-                }),
+                Some(matcher) => opened
+                    .map_or_else(|| open(path), Ok)
+                    .map_err(|e| e.to_string())
+                    .and_then(|file| {
+                        let limit = if size > 0 { size } else { u64::MAX };
+                        let first = self.query.first_only;
+                        self.search_stream(name, file.take(limit), matcher, first)
+                    }),
             };
             self.shared.busy.fetch_sub(1, Ordering::Relaxed);
             match matches {
