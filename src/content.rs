@@ -11,9 +11,9 @@ use crate::matcher::Matcher;
 
 pub mod split;
 
-/// Lines longer than this are matched in overlapping pieces.
+/// Lines longer than this are matched in pieces, which overlap by as much as
+/// [`Matcher::overlap`] says.
 const MAX_SEGMENT: usize = 1 << 20;
-const OVERLAP: usize = 4096;
 /// Matching lines kept per file for the preview; `hits` counts all matches.
 const MAX_LINES: usize = 200;
 const SNIPPET: usize = 300;
@@ -217,6 +217,9 @@ fn breaks_text(b: u8) -> bool {
 struct Run {
     bytes: Vec<u8>,
     start: u64,
+    /// Per term: bytes at the start that a match already counted runs into.
+    /// Empty unless the run is the rest of one that was cut.
+    covered: Vec<usize>,
 }
 
 impl Run {
@@ -249,7 +252,7 @@ impl Strings<'_> {
             if !breaks_text(b) {
                 self.single.push(b, at);
                 if self.single.bytes.len() >= MAX_SEGMENT {
-                    self.flush(0);
+                    self.cut(0);
                 }
             } else if !self.single.bytes.is_empty() {
                 self.flush(0);
@@ -259,7 +262,7 @@ impl Strings<'_> {
                 if b == 0 && printable(self.previous) {
                     self.wide[parity].push(self.previous, at - 1);
                     if self.wide[parity].bytes.len() >= MAX_SEGMENT {
-                        self.flush(1 + parity);
+                        self.cut(1 + parity);
                     }
                 } else if !self.wide[parity].bytes.is_empty() {
                     self.flush(1 + parity);
@@ -268,6 +271,55 @@ impl Strings<'_> {
             self.previous = b;
             self.at += 1;
         }
+    }
+
+    /// Matches a run that has grown too long, all but its tail, which stays to
+    /// be matched with what follows.
+    fn cut(&mut self, which: usize) {
+        let (run, width) = match which {
+            0 => (&mut self.single, 1),
+            n => (&mut self.wide[n - 1], 2),
+        };
+        let bytes = &run.bytes;
+        let mut keep = bytes.len() - self.matcher.overlap;
+        while keep < bytes.len() && bytes[keep] & 0xC0 == 0x80 {
+            keep += 1;
+        }
+        let end = match std::str::from_utf8(bytes) {
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            _ => bytes.len(),
+        };
+        let text = decode(&bytes[..end]);
+        let latin = matches!(text, Cow::Owned(_));
+        let limit = if latin {
+            decode_latin(&bytes[..keep]).len()
+        } else {
+            keep
+        };
+        run.covered.resize(self.matcher.terms.len(), 0);
+        let mut ends = decoded(&run.covered, &bytes[..end], &text, latin);
+        let before = self.found.lines.len();
+        match_piece(
+            &text,
+            limit,
+            run.start,
+            self.matcher,
+            &mut ends,
+            &mut self.seen,
+            &mut self.found,
+        );
+        for line in &mut self.found.lines[before..] {
+            line.at_offset = true;
+        }
+        for (covered, &end) in run.covered.iter_mut().zip(&ends) {
+            *covered = match latin {
+                _ if end <= limit => 0,
+                false => end - limit,
+                true => text[limit..end].chars().count(),
+            };
+        }
+        run.bytes.drain(..keep);
+        run.start += (keep * width) as u64;
     }
 
     /// Matches and empties one run: 0 for single bytes, 1 and 2 for wide.
@@ -280,13 +332,15 @@ impl Strings<'_> {
             let before = self.found.lines.len();
             let text = decode(&run.bytes);
             let (matcher, seen, found) = (self.matcher, &mut self.seen, &mut self.found);
-            let mut from_the_start = vec![0; matcher.terms.len()];
+            run.covered.resize(matcher.terms.len(), 0);
+            let latin = matches!(text, Cow::Owned(_));
+            let mut ends = decoded(&run.covered, &run.bytes, &text, latin);
             match_piece(
                 &text,
                 usize::MAX,
                 run.start,
                 matcher,
-                &mut from_the_start,
+                &mut ends,
                 seen,
                 found,
             );
@@ -295,6 +349,7 @@ impl Strings<'_> {
             }
         }
         run.bytes.clear();
+        run.covered.clear();
     }
 
     fn flush_all(&mut self) {
@@ -614,7 +669,7 @@ fn lines_part(
             number += 1;
         } else {
             // Keep the tail for the next round, starting on a UTF-8 boundary.
-            let mut keep = buf.len() - OVERLAP;
+            let mut keep = buf.len() - matcher.overlap;
             while keep < buf.len() && buf[keep] & 0xC0 == 0x80 {
                 keep += 1;
             }
@@ -1218,7 +1273,7 @@ mod tests {
         // Matches before, across and after the segment boundaries.
         for at in [
             10,
-            MAX_SEGMENT - OVERLAP - 3,
+            MAX_SEGMENT - 4096 - 3,
             MAX_SEGMENT - 3,
             MAX_SEGMENT + 50,
             3 * MAX_SEGMENT,
@@ -1242,20 +1297,61 @@ mod tests {
         assert_eq!(run(&data, "aaaaaaa").unwrap().hits, expected);
 
         // A match placed at every position around the first cut.
-        let cut = MAX_SEGMENT - OVERLAP;
+        let cut = MAX_SEGMENT - m_overlap();
         for latin in [false, true] {
-            for shift in 0..12 {
-                let mut data = vec![b'.'; MAX_SEGMENT + 3 * OVERLAP];
+            for shift in 0..40 {
+                let mut data = vec![b'.'; MAX_SEGMENT + 3 * 4096];
                 if latin {
                     data[10] = 0xE9;
                     data[cut + 100] = 0xE9;
                 }
-                let at = cut - 6 + shift;
+                let at = cut - 20 + shift;
                 data[at..at + 6].copy_from_slice(b"xyxyxy");
                 assert_eq!(run(&data, "xyxy").unwrap().hits, 1, "{latin} {shift}");
                 let m = Matcher::content("y?xy", false, Syntax::Regex).unwrap();
                 let found = scan(data.as_slice(), &m, &|| true).unwrap();
                 assert_eq!(found.unwrap().hits, 3, "{latin} {shift}");
+            }
+        }
+    }
+
+    fn m_overlap() -> usize {
+        Matcher::content("xyxy", false, Syntax::Plain)
+            .unwrap()
+            .overlap
+    }
+
+    /// However long the search text is, a match sitting on a cut is found.
+    #[test]
+    fn huge_line_finds_a_long_term_on_a_cut() {
+        for length in [6, 4000, 6000, 20_000] {
+            let term = "q".repeat(length - 1) + "z";
+            let mut data = vec![b'.'; 2 * MAX_SEGMENT];
+            let at = MAX_SEGMENT - length + length / 3;
+            data[at..at + length].copy_from_slice(term.as_bytes());
+            let hits = run(&data, &term).map_or(0, |found| found.hits);
+            assert_eq!(hits, 1, "term of {length} bytes");
+        }
+    }
+
+    /// The same for a long run of text in a binary file, in both encodings.
+    #[test]
+    fn huge_binary_run_finds_a_match_on_a_cut() {
+        let m = Matcher::content("needle", false, Syntax::Plain).unwrap();
+        for wide in [false, true] {
+            for shift in (0..=40).step_by(5) {
+                let mut text = vec![b'.'; MAX_SEGMENT + 5000];
+                let at = MAX_SEGMENT - 20 + shift;
+                text[at..at + 6].copy_from_slice(b"needle");
+                let mut data = vec![0, 1];
+                if wide {
+                    data.extend(text.iter().flat_map(|&b| [b, 0]));
+                } else {
+                    data.extend(&text);
+                }
+                data.extend([1, 2]);
+                let found = scan_with(data.as_slice(), &m, true, false, &|| true).unwrap();
+                assert_eq!(found.map_or(0, |f| f.hits), 1, "wide {wide}, shift {shift}");
             }
         }
     }
@@ -1272,7 +1368,7 @@ mod tests {
         // Valid UTF-8 up to the overlap, a Latin-1 byte inside it.
         let mut data = "ñ".repeat(MAX_SEGMENT / 2).into_bytes();
         data.truncate(MAX_SEGMENT);
-        let at = MAX_SEGMENT - OVERLAP - 100;
+        let at = MAX_SEGMENT - 100;
         data[at..at + 6].copy_from_slice(b"needle");
         data[MAX_SEGMENT - 50] = 0xF1;
         data.extend_from_slice(&[b'x'; 100]);

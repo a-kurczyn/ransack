@@ -45,7 +45,7 @@
           <li>Regular expression searches are about four times faster</li>
           <li>Much faster searches inside binary files, and for words with accents or non-Latin letters</li>
           <li>Boolean searches stop reading a file as soon as they know whether it matches</li>
-          <li>Matches on very long lines are no longer counted twice</li>
+          <li>Matches on very long lines are no longer missed or counted twice</li>
           <li>The status bar shows how many files were checked, without a size</li>
         </ul>
       </description>
