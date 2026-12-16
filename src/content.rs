@@ -1,5 +1,6 @@
 //! Line-by-line matching over a byte stream, with bounded memory.
 
+use crate::lang::tr;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read};
@@ -27,7 +28,7 @@ fn longest(matcher: &Matcher) -> usize {
 }
 
 fn too_long() -> io::Error {
-    io::Error::other("a line is too long to search with this expression")
+    io::Error::other(tr("ERR_LINE_TOO_LONG"))
 }
 /// Matching lines kept per file for the preview; `hits` counts all matches.
 const MAX_LINES: usize = 200;

@@ -1,6 +1,7 @@
 //! The "About", search syntax and keyboard shortcuts panels.
 
 use eframe::egui::{self, RichText};
+use ransack::lang::tr;
 
 // Shown here rather than linked: the app cannot open web pages.
 const LICENCE: &str = include_str!("../LICENSE");
@@ -38,7 +39,7 @@ impl About {
             let text = self.page.text();
             ui.set_width(if text.is_some() { 640.0 } else { 380.0 });
             ui.heading(concat!("Ransack ", env!("CARGO_PKG_VERSION")));
-            ui.label("Find files by name or contents.");
+            ui.label(tr("TAGLINE"));
             ui.add_space(8.0);
             if let Some(text) = text {
                 let lines: Vec<&str> = text.lines().collect();
@@ -54,65 +55,43 @@ impl About {
                         }
                     });
             } else {
-                ui.label(
-                    "Free software under the GNU General Public License, version 3 only. \
-                     It comes with no warranty.",
-                );
+                ui.label(tr("FREE_SOFTWARE"));
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if text.is_some() {
-                    if ui.button("Back").clicked() {
+                    if ui.button(tr("BACK")).clicked() {
                         self.page = Page::Summary;
                     }
                 } else {
-                    if ui.button("Read the licence").clicked() {
+                    if ui.button(tr("READ_LICENCE")).clicked() {
                         self.page = Page::Licence;
                     }
-                    if ui.button("Third-party notices").clicked() {
+                    if ui.button(tr("THIRD_PARTY")).clicked() {
                         self.page = Page::Notices;
                     }
                 }
-                close = ui.button("Close").clicked();
+                close = ui.button(tr("CLOSE")).clicked();
             });
         });
         !(close || modal.should_close())
     }
 }
 
-/// What can be typed in "File name".
+/// What can be typed in "File name": the kind, and how it works.
 const NAMES: [(&str, &str); 4] = [
-    ("Plain text", "Part of the name: report"),
-    (
-        "Wildcards",
-        "With * (any text) or ? (one character) the whole name must match: *.pdf",
-    ),
-    ("Boolean", "Each word works as above: *.txt AND NOT draft"),
-    (
-        "Regular expression",
-        "Matches anywhere in the name: ^img_[0-9]+\\.jpg$",
-    ),
+    ("PLAIN", "SYNTAX_NAME_PLAIN"),
+    ("WILDCARDS", "SYNTAX_NAME_WILDCARDS"),
+    ("BOOLEAN", "SYNTAX_NAME_BOOLEAN"),
+    ("REGEX", "SYNTAX_NAME_REGEX"),
 ];
 
 /// What can be typed in "Containing text".
 const CONTENTS: [(&str, &str); 4] = [
-    (
-        "Plain text",
-        "Exactly what you type. * and ? are ordinary characters",
-    ),
-    (
-        "Boolean",
-        "AND, OR, NOT (in capitals), parentheses and \"quoted phrases\". Words side by side \
-         mean AND. Judged over the whole file: invoice AND (2025 OR 2026) NOT draft",
-    ),
-    (
-        "Regular expression",
-        "Matched line by line: colou?r|TODO:\\s+\\w+",
-    ),
-    (
-        "Hex",
-        "Raw bytes, x followed by pairs with no spaces: x1BFFDB",
-    ),
+    ("PLAIN", "SYNTAX_TEXT_PLAIN"),
+    ("BOOLEAN", "SYNTAX_TEXT_BOOLEAN"),
+    ("REGEX", "SYNTAX_TEXT_REGEX"),
+    ("HEX", "SYNTAX_TEXT_HEX"),
 ];
 
 /// Draws the search syntax panel over the window. False once it has been closed.
@@ -120,10 +99,10 @@ pub fn syntax_help(ctx: &egui::Context) -> bool {
     let mut close = false;
     let modal = egui::Modal::new(egui::Id::unique("syntax")).show(ctx, |ui| {
         ui.set_width(560.0);
-        ui.heading("Search syntax");
-        for (title, rows) in [("File name", &NAMES), ("Containing text", &CONTENTS)] {
+        ui.heading(tr("SYNTAX"));
+        for (title, rows) in [("SYNTAX_FILE_NAME", &NAMES), ("SYNTAX_TEXT", &CONTENTS)] {
             ui.add_space(8.0);
-            ui.strong(title);
+            ui.strong(tr(title));
             for (kind, text) in rows {
                 ui.add_space(4.0);
                 ui.horizontal_top(|ui| {
@@ -133,40 +112,31 @@ pub fn syntax_help(ctx: &egui::Context) -> bool {
                         egui::Layout::left_to_right(egui::Align::Min),
                         |ui| {
                             ui.set_min_width(size.x);
-                            ui.label(*kind);
+                            ui.label(tr(kind));
                         },
                     );
-                    ui.add(egui::Label::new(*text).wrap());
+                    ui.add(egui::Label::new(tr(text)).wrap());
                 });
             }
         }
         ui.add_space(8.0);
-        ui.label(
-            "Choose the kind of search with the advanced options button. The Aa buttons switch \
-             between ignoring and matching case, except for hex.",
-        );
+        ui.label(tr("SYNTAX_FOOTER"));
         ui.add_space(12.0);
-        close = ui.button("Close").clicked();
+        close = ui.button(tr("CLOSE")).clicked();
     });
     !(close || modal.should_close())
 }
 
 const KEYS: [(&str, &str); 9] = [
-    (
-        "Enter",
-        "In a field, start the search; on a result, open it",
-    ),
-    ("Tab, Shift+Tab", "Move between the fields"),
-    (
-        "Up, Down",
-        "Move through the results; with Shift, select more",
-    ),
-    ("Ctrl+click", "Add a result to the selection"),
-    ("Shift+click", "Select a range of results"),
-    ("Ctrl+A", "Select all results shown"),
-    ("Escape", "Close a panel or menu"),
-    ("F10", "Open the main menu"),
-    ("Ctrl+Q", "Quit"),
+    ("Enter", "KEY_ENTER"),
+    ("Tab, Shift+Tab", "KEY_TAB"),
+    ("Up, Down", "KEY_UP_DOWN"),
+    ("Ctrl+click", "KEY_CTRL_CLICK"),
+    ("Shift+click", "KEY_SHIFT_CLICK"),
+    ("Ctrl+A", "KEY_CTRL_A"),
+    ("Escape", "KEY_ESCAPE"),
+    ("F10", "KEY_F10"),
+    ("Ctrl+Q", "KEY_QUIT"),
 ];
 
 /// Draws the keyboard shortcuts panel. False once it has been closed.
@@ -174,7 +144,7 @@ pub fn shortcuts_help(ctx: &egui::Context) -> bool {
     let mut close = false;
     let modal = egui::Modal::new(egui::Id::unique("shortcuts")).show(ctx, |ui| {
         ui.set_width(440.0);
-        ui.heading("Keyboard shortcuts");
+        ui.heading(tr("SHORTCUTS"));
         ui.add_space(8.0);
         egui::Grid::new("keys")
             .num_columns(2)
@@ -182,12 +152,12 @@ pub fn shortcuts_help(ctx: &egui::Context) -> bool {
             .show(ui, |ui| {
                 for (keys, what) in KEYS {
                     ui.strong(keys);
-                    ui.label(what);
+                    ui.label(tr(what));
                     ui.end_row();
                 }
             });
         ui.add_space(12.0);
-        close = ui.button("Close").clicked();
+        close = ui.button(tr("CLOSE")).clicked();
     });
     !(close || modal.should_close())
 }

@@ -1,5 +1,6 @@
 //! Directory walking, filtering, archive traversal and run control.
 
+use crate::lang::{tr, trf, trn};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
@@ -807,7 +808,7 @@ impl Run<'_> {
             return;
         };
         let refused = if at.depth >= MAX_DEPTH {
-            Some(format!("not opened: more than {MAX_DEPTH} archives deep"))
+            Some(trf("ERR_TOO_DEEP", &[&MAX_DEPTH.to_string()]))
         } else if size > self.unpack_limit() {
             Some(too_large(self.unpack_limit()))
         } else {
@@ -877,7 +878,7 @@ impl Run<'_> {
         let parts = match volumes::volumes(path, &name) {
             Volumes::Set(parts) => parts,
             Volumes::Later => return Ok(()),
-            Volumes::Orphan => return Err("the first volume of this set is missing".into()),
+            Volumes::Orphan => return Err(tr("ERR_FIRST_VOLUME")),
         };
         let top = Inside {
             path,
@@ -900,7 +901,7 @@ impl Run<'_> {
         };
         // A damaged archive must not take the search thread down with it.
         catch_unwind(AssertUnwindSafe(search))
-            .unwrap_or_else(|_| Err("the archive is damaged".into()))
+            .unwrap_or_else(|_| Err(tr("ERR_ARCHIVE_DAMAGED")))
             .map_err(plain_reason)
     }
 
@@ -949,8 +950,10 @@ impl Run<'_> {
                     self.archive_entry(at, &member, entry.size(), facts, entry);
                 }
                 if locked > 0 {
-                    return Err(format!(
-                        "{locked} members could not be opened: {first_error}"
+                    return Err(trn(
+                        "ERR_MEMBERS",
+                        locked as u64,
+                        &[&locked.to_string(), &first_error],
                     ));
                 }
                 Ok(())
@@ -1033,8 +1036,10 @@ impl Run<'_> {
             }
         }
         if failed > 0 {
-            return Err(format!(
-                "{failed} members could not be opened: {first_error}"
+            return Err(trn(
+                "ERR_MEMBERS",
+                failed as u64,
+                &[&failed.to_string(), &first_error],
             ));
         }
         Ok(())
@@ -1208,9 +1213,9 @@ fn archive_kind(name: &str) -> Option<Archive> {
 fn plain_reason(error: String) -> String {
     let has = |needle: &str| error.contains(needle);
     if has("AES256") || has("feature encryption") || has("Password required") {
-        "password protected".into()
+        tr("ERR_PASSWORD")
     } else if has("volume set") || has("multivolume") {
-        "a volume of this set is missing, or the set is inside an archive".into()
+        tr("ERR_VOLUME_MISSING")
     } else {
         error
     }
@@ -1225,10 +1230,12 @@ fn too_large(limit: u64) -> String {
         .into_iter()
         .find(|&(_, shift)| limit >= 1 << shift)
         .map_or(("bytes", 0), |(unit, shift)| (unit, shift));
-    format!(
-        "not opened: over the unpack limit of {} {unit}",
-        limit >> size
-    )
+    let unit = if size == 0 {
+        tr("BYTES")
+    } else {
+        unit.to_owned()
+    };
+    trf("ERR_UNPACK_LIMIT", &[&(limit >> size).to_string(), &unit])
 }
 
 /// Space for unpacked data, in memory until it grows large.

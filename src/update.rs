@@ -4,6 +4,7 @@
 //! go through `curl` or `wget`, so no network code is built in. Copies installed
 //! by a package manager are left to it.
 
+use ransack::lang::{tr, trf};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
@@ -104,7 +105,7 @@ impl Update {
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("update")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.heading("Check for updates");
+            ui.heading(tr("CHECK_UPDATES"));
             ui.add_space(8.0);
             let busy = |ui: &mut egui::Ui, text: String| {
                 ui.horizontal(|ui| {
@@ -114,25 +115,25 @@ impl Update {
             };
             match &self.state {
                 _ if self.appimage.is_none() => {
-                    ui.label("This copy was installed with a package manager; update it there.");
+                    ui.label(tr("UPDATE_PACKAGED"));
                 }
                 Some(State::Downloading(version)) => {
-                    busy(ui, format!("Downloading version {version}…"));
+                    busy(ui, trf("UPDATE_DOWNLOADING", &[version]));
                 }
                 Some(State::Done(Ok(Outcome::Latest))) => {
-                    ui.label("This is the latest version.");
+                    ui.label(tr("UPDATE_LATEST"));
                 }
                 Some(State::Done(Ok(Outcome::Updated(version)))) => {
-                    ui.strong(format!("Updated to version {version}"));
+                    ui.strong(trf("UPDATE_DONE", &[version]));
                 }
                 Some(State::Done(Err(why))) => {
-                    ui.label("Could not update. Nothing was changed:");
+                    ui.label(tr("UPDATE_FAILED"));
                     ui.colored_label(ui.visuals().error_fg_color, why);
                 }
-                Some(State::Checking) | None => busy(ui, "Checking for updates…".into()),
+                Some(State::Checking) | None => busy(ui, tr("UPDATE_CHECKING")),
             }
             ui.add_space(12.0);
-            close = ui.button("Close").clicked();
+            close = ui.button(tr("CLOSE")).clicked();
         });
         if close || modal.should_close() {
             self.open = false;
@@ -179,20 +180,21 @@ fn update(
     fetch: &dyn Fn(&str, &Path) -> Result<(), String>,
     downloading: &dyn Fn(&str),
 ) -> Result<Outcome, String> {
-    let scratch = tempfile::tempdir().map_err(|e| format!("Cannot make a temporary file: {e}"))?;
+    let scratch = tempfile::tempdir().map_err(|e| trf("ERR_TEMP_FILE", &[&e.to_string()]))?;
     let list = scratch.path().join("SHA256SUMS");
     fetch(&format!("{RELEASES}/latest/download/SHA256SUMS"), &list)?;
-    let list =
-        fs::read_to_string(&list).map_err(|e| format!("Cannot read the release list: {e}"))?;
-    let (latest, expected) =
-        released(&list).ok_or("The latest release lists no AppImage with a checksum.")?;
+    let list = fs::read_to_string(&list).map_err(|e| trf("ERR_RELEASE_LIST", &[&e.to_string()]))?;
+    let (latest, expected) = released(&list).ok_or_else(|| tr("ERR_NO_APPIMAGE"))?;
     if !is_newer(&latest, current) {
         return Ok(Outcome::Latest);
     }
 
     let partial = Partial::create(partial_path(appimage)).map_err(|e| {
         let folder = appimage.parent().unwrap_or(Path::new("/"));
-        format!("Cannot write in {}: {e}", folder.display())
+        trf(
+            "ERR_CANNOT_WRITE",
+            &[&folder.display().to_string(), &e.to_string()],
+        )
     })?;
     downloading(&latest);
     let name = format!("Ransack-{latest}-x86_64.AppImage");
@@ -201,14 +203,24 @@ fn update(
         &partial.path,
     )?;
     if !sha256(&partial.path)?.eq_ignore_ascii_case(&expected) {
-        return Err("The download does not match its checksum. Nothing was changed.".into());
+        return Err(tr("ERR_CHECKSUM"));
     }
     let permissions = fs::metadata(appimage)
-        .map_err(|e| format!("Cannot read {}: {e}", appimage.display()))?
+        .map_err(|e| {
+            trf(
+                "ERR_CANNOT_READ",
+                &[&appimage.display().to_string(), &e.to_string()],
+            )
+        })?
         .permissions();
     fs::set_permissions(&partial.path, permissions)
         .and_then(|()| fs::rename(&partial.path, appimage))
-        .map_err(|e| format!("Cannot replace {}: {e}", appimage.display()))?;
+        .map_err(|e| {
+            trf(
+                "ERR_CANNOT_REPLACE",
+                &[&appimage.display().to_string(), &e.to_string()],
+            )
+        })?;
     Ok(Outcome::Updated(latest))
 }
 
@@ -278,13 +290,13 @@ impl Downloader {
             match self.run(command) {
                 Ok(status) if status.success() => return Ok(()),
                 Ok(_) => {
-                    return Err("Could not download from GitHub. Is there a connection?".into());
+                    return Err(tr("ERR_DOWNLOAD"));
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Could not run {tool}: {e}")),
+                Err(e) => return Err(trf("ERR_CANNOT_RUN", &[tool, &e.to_string()])),
             }
         }
-        Err("Updating needs curl or wget, and neither was found.".into())
+        Err(tr("ERR_NO_DOWNLOADER"))
     }
 
     /// Runs `command` to its end, or until [`Self::quit`].
@@ -337,14 +349,14 @@ fn sha256(path: &Path) -> Result<String, String> {
     let out = Command::new("sha256sum")
         .arg(path)
         .output()
-        .map_err(|e| format!("Checking the download needs sha256sum: {e}"))?;
+        .map_err(|e| trf("ERR_NO_SHA256SUM", &[&e.to_string()]))?;
     String::from_utf8_lossy(&out.stdout)
         .trim_start_matches('\\')
         .split_whitespace()
         .next()
         .filter(|_| out.status.success())
         .map(str::to_owned)
-        .ok_or_else(|| "Checking the download failed.".into())
+        .ok_or_else(|| tr("ERR_CHECK_FAILED"))
 }
 
 /// The version and checksum of the AppImage a SHA256SUMS lists.

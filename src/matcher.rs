@@ -1,5 +1,6 @@
 //! Turns what the user typed into regular expressions joined by boolean logic.
 
+use crate::lang::tr;
 use regex::bytes::Regex as ByteRegex;
 use regex::{Regex, RegexBuilder};
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
@@ -150,14 +151,13 @@ impl Matcher {
     }
 
     fn hex(pattern: &str) -> Result<Self, String> {
-        const HELP: &str =
-            "a hex search is x followed by byte pairs with no spaces, for example x1BFFDB";
-        let digits = pattern.strip_prefix(['x', 'X']).ok_or(HELP)?;
+        let help = || tr("ERR_HEX");
+        let digits = pattern.strip_prefix(['x', 'X']).ok_or_else(help)?;
         let valid = !digits.is_empty()
             && digits.len().is_multiple_of(2)
             && digits.bytes().all(|b| b.is_ascii_hexdigit());
         if !valid {
-            return Err(HELP.into());
+            return Err(help());
         }
         let mut source = String::from("(?-u)");
         for pair in digits.as_bytes().chunks(2) {
@@ -189,7 +189,7 @@ impl Matcher {
         let (sources, expr) = match syntax {
             Syntax::Regex => (vec![pattern.to_owned()], Expr::Term(0)),
             Syntax::Plain => (vec![literal(pattern)], Expr::Term(0)),
-            Syntax::Hex => return Err("hex searches apply to file contents only".into()),
+            Syntax::Hex => return Err(tr("ERR_HEX_NAMES")),
             Syntax::Boolean => {
                 let mut parser = Parser {
                     tokens: lex(pattern)?,
@@ -198,7 +198,7 @@ impl Matcher {
                 };
                 let expr = parser.or()?;
                 if parser.at < parser.tokens.len() {
-                    return Err("unexpected \")\"".into());
+                    return Err(tr("ERR_UNEXPECTED_PAREN"));
                 }
                 (parser.terms.iter().map(|t| literal(t)).collect(), expr)
             }
@@ -516,7 +516,7 @@ fn lex(text: &str) -> Result<Vec<Token>, String> {
                     match chars.next() {
                         Some('"') => break,
                         Some(c) => phrase.push(c),
-                        None => return Err("missing closing quote".into()),
+                        None => return Err(tr("ERR_MISSING_QUOTE")),
                     }
                 }
                 Token::Term(phrase)
@@ -541,7 +541,7 @@ fn lex(text: &str) -> Result<Vec<Token>, String> {
         };
         tokens.push(token);
         if tokens.len() > MAX_TOKENS {
-            return Err("expression is too long".into());
+            return Err(tr("ERR_TOO_LONG"));
         }
     }
     Ok(tokens)
@@ -594,7 +594,7 @@ impl Parser {
             return if self.take(&Token::Close) {
                 Ok(inner)
             } else {
-                Err("missing \")\"".into())
+                Err(tr("ERR_MISSING_PAREN"))
             };
         }
         match self.tokens.get(self.at) {
@@ -603,7 +603,7 @@ impl Parser {
                 self.at += 1;
                 Ok(Expr::Term(self.terms.len() - 1))
             }
-            _ => Err("a word is missing".into()),
+            _ => Err(tr("ERR_MISSING_WORD")),
         }
     }
 }

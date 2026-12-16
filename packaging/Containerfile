@@ -6,6 +6,7 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-too
 WORKDIR /src
 COPY Cargo.toml Cargo.lock LICENSE THIRD-PARTY-NOTICES.txt ./
 COPY src src
+COPY lang lang
 RUN cargo build --release --locked
 
 # The X11 and Wayland libraries the window toolkit loads at run time, for

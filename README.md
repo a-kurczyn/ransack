@@ -274,6 +274,15 @@ For example, `111` with "any of" finds executable files.
 Settings, column order and widths, and recent searches are saved to
 `~/.config/ransack/settings.json`. Delete that file to go back to the defaults.
 
+### Languages
+
+Ransack comes in English, Spanish, French, German, Italian, Portuguese,
+Russian, Japanese, Chinese and Korean; pick one in Settings. To add another,
+copy [`lang/en.lang`](lang/en.lang) to `~/.config/ransack/lang/<code>.lang`
+(for example `nl.lang`), set the first line to `# name: <language name>` and
+translate the right-hand side of each line. A file there with the code of a
+built-in language changes just the lines it contains.
+
 ## Contributing
 
 Ideas, suggestions and bug reports are welcome: please open an issue. Pull requests are welcome

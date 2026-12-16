@@ -107,6 +107,8 @@ pub struct Settings {
     pub permission_match: PermissionMatch,
     pub advanced_open: bool,
     pub theme: ThemeChoice,
+    /// Code of the language the app is shown in.
+    pub language: String,
     /// Result list columns, left to right.
     pub columns: Vec<ListColumn>,
     /// Widths the columns were last drawn with.
@@ -149,6 +151,7 @@ impl Default for Settings {
             permission_match: PermissionMatch::default(),
             advanced_open: false,
             theme: ThemeChoice::Auto,
+            language: "en".into(),
             columns: ListColumn::ALL.to_vec(),
             widths: BTreeMap::new(),
             history_limit: 10,

@@ -1,0 +1,236 @@
+# name: English
+#
+# Ransack language file. Lines are KEY=value; blank lines and lines starting
+# with # are ignored. %s stands for a value filled in while running (a count,
+# a path...): you can move it within the line, but keep every one. \n is a new
+# line. KEY_ONE and KEY_FEW are optional forms for counts that need them.
+#
+# To add a language, copy this file to ~/.config/ransack/lang/<code>.lang (for
+# example nl.lang), set the first line to "# name: <the language's name>" and
+# translate the right-hand sides. It then appears in Settings. A file there
+# with the code of a built-in language changes just the lines it contains.
+# Any line left out shows in English.
+
+# Search form
+FILE_NAME_LABEL=File name:
+TEXT_LABEL=Containing text:
+LOOK_IN_LABEL=Look in:
+NAME_HINT=part of the name, or a pattern with * and ?
+NAME_HINT_BOOLEAN=boolean: report AND (2025 OR 2026) NOT draft
+TEXT_HINT_BOOLEAN=boolean: invoice AND NOT "paid in full"
+TEXT_HINT_HEX=bytes in hex, starting with x: x1BFFDB
+REGEX_HINT=regular expression
+RECENT_NAMES=Recent file names
+RECENT_TEXTS=Recent text searches
+RECENT_FOLDERS=Recent folders
+NOTHING_YET=Nothing yet
+OPEN_FOLDER_TIP=Open another folder\nCtrl+click to add one
+BACK_TO_FOLDER=Back to searching the folder
+SUBFOLDERS_ON=Searching subfolders
+SUBFOLDERS_OFF=This folder only
+CASE_ON=Case-insensitive: on
+CASE_OFF=Case-insensitive: off
+START=Start
+PAUSE=Pause
+RESUME=Resume
+STOP=Stop
+ADVANCED_SEARCH=Advanced search
+
+# Main menu
+MAIN_MENU=Main menu
+SETTINGS=Settings
+SHORTCUTS=Keyboard shortcuts
+SYNTAX=Search syntax
+CHECK_UPDATES=Check for updates
+REPORT_BUG=Report a bug
+ABOUT=About Ransack
+QUIT=Quit
+CLOSE=Close
+BACK=Back
+
+# Advanced search
+WILDCARDS=Wildcards
+BOOLEAN=Boolean
+REGEX=Regular expression
+PLAIN=Plain text
+HEX=Hex
+SEARCH_INSIDE=Search inside:
+DOCUMENTS=Documents
+DOCUMENTS_TIP=PDF, Office and OpenDocument files
+BINARIES=Binaries
+BINARIES_TIP=Also find text inside programs and other binary files
+ARCHIVES=Archives
+ARCHIVES_TIP=zip, jar, tar and tar.gz files
+FROM=From
+TO=To
+SIZE_LABEL=Size:
+MIN=min
+MAX=max
+BYTES=bytes
+OWNER_LABEL=Owner:
+OWNER_HINT=user name or id
+GROUP_LABEL=Group:
+GROUP_HINT=group name or id
+PERMISSIONS_LABEL=Permissions:
+PERMISSIONS_HINT=644 or rwx
+EXACTLY=exactly
+ALL_OF=all of
+ANY_OF=any of
+
+# Result list
+COL_NAME=Name
+COL_LOCATION=Location
+COL_SIZE=Size
+COL_HITS=Hits
+COL_TYPE=Type
+COL_MODIFIED=Modified
+COL_CREATED=Created
+COL_ACCESSED=Last access
+FILTER_BY_TYPE=Filter by type
+SHOW_ALL_TYPES=Show all types
+NO_TYPE=(none)
+OPEN=Open
+EXPLORE_HERE=Explore here...
+SHELL_HERE=Shell here...
+COPY_PATH=Copy Path
+COPY_NAME=Copy file name
+SEARCH_SELECTION=Search Within selection
+SEARCH_RESULTS=Search Within Result List
+SCOPE_SELECTION=Selection: %s files
+SCOPE_SELECTION_ONE=Selection: %s file
+SCOPE_RESULTS=Result list: %s files
+SCOPE_RESULTS_ONE=Result list: %s file
+
+# Summary and Hits
+SUMMARY=Summary
+HITS=Hits
+STATISTICS=Search Statistics
+CHECKING_FOLDERS=Checking folders...
+STOPPED=Stopped
+NOT_STARTED=Not started
+PAUSED=Paused
+SEARCHING=Searching...
+FINISHED=Finished
+STATUS_TIME=%s (%s s)
+FOUND_LABEL=Found:
+FOUND_VALUE=%s items (%s)
+FOUND_VALUE_ONE=%s item (%s)
+SHOWN_LABEL=Shown:
+SHOWN_VALUE=%s of %s (type filter)
+CHECKED_LABEL=Checked:
+ITEMS=%s items
+ITEMS_ONE=%s item
+UNREADABLE_LABEL=Unreadable:
+VIEW=View
+HIDE=Hide
+THREADS_LABEL=Threads:
+HARD_DISK=%s (hard disk)
+STATUS_LABEL=Status:
+SELECT_A_RESULT=Select a result to see its matching lines.
+COULD_NOT_BE_READ=Could not be read: %s
+READING=Reading...
+NO_LINES=No matching lines to show.
+HITS_SHOWN=%s hits, %s lines shown
+COPY_TO_CLIPBOARD=Copy to clipboard
+
+# Settings
+THEME_LABEL=Theme:
+FOLLOW_KDE=Follow KDE
+FOLLOW_DESKTOP=Follow desktop
+LIGHT=Light
+DARK=Dark
+LANGUAGE_LABEL=Language:
+HISTORY_LABEL=History:
+REMEMBER_LAST=remember the last
+SEARCHES=searches
+UNPACK_LABEL=Unpack limit:
+UNPACK_TIP=Largest archive inside an archive, or file in a solid or split RAR, that is unpacked to be searched. Large ones are written to /var/tmp.
+PER_FILE=per file
+
+# About
+TAGLINE=Find files by name or contents.
+FREE_SOFTWARE=Free software under the GNU General Public License, version 3 only. It comes with no warranty.
+READ_LICENCE=Read the licence
+THIRD_PARTY=Third-party notices
+
+# Search syntax
+SYNTAX_FILE_NAME=File name
+SYNTAX_TEXT=Containing text
+SYNTAX_NAME_PLAIN=Part of the name: report
+SYNTAX_NAME_WILDCARDS=With * (any text) or ? (one character) the whole name must match: *.pdf
+SYNTAX_NAME_BOOLEAN=Each word works as above: *.txt AND NOT draft
+SYNTAX_NAME_REGEX=Matches anywhere in the name: ^img_[0-9]+\.jpg$
+SYNTAX_TEXT_PLAIN=Exactly what you type. * and ? are ordinary characters
+SYNTAX_TEXT_BOOLEAN=AND, OR, NOT (in capitals), parentheses and "quoted phrases". Words side by side mean AND. Judged over the whole file: invoice AND (2025 OR 2026) NOT draft
+SYNTAX_TEXT_REGEX=Matched line by line: colou?r|TODO:\s+\w+
+SYNTAX_TEXT_HEX=Raw bytes, x followed by pairs with no spaces: x1BFFDB
+SYNTAX_FOOTER=Choose the kind of search with the advanced options button. The Aa buttons switch between ignoring and matching case, except for hex.
+
+# Keyboard shortcuts
+KEY_ENTER=In a field, start the search; on a result, open it
+KEY_TAB=Move between the fields
+KEY_UP_DOWN=Move through the results; with Shift, select more
+KEY_CTRL_CLICK=Add a result to the selection
+KEY_SHIFT_CLICK=Select a range of results
+KEY_CTRL_A=Select all results shown
+KEY_ESCAPE=Close a panel or menu
+KEY_F10=Open the main menu
+KEY_QUIT=Quit
+
+# Updates
+UPDATE_PACKAGED=This copy was installed with a package manager; update it there.
+UPDATE_DOWNLOADING=Downloading version %s…
+UPDATE_LATEST=This is the latest version.
+UPDATE_DONE=Updated to version %s
+UPDATE_FAILED=Could not update. Nothing was changed:
+UPDATE_CHECKING=Checking for updates…
+ERR_TEMP_FILE=Cannot make a temporary file: %s
+ERR_RELEASE_LIST=Cannot read the release list: %s
+ERR_NO_APPIMAGE=The latest release lists no AppImage with a checksum.
+ERR_CANNOT_WRITE=Cannot write in %s: %s
+ERR_CHECKSUM=The download does not match its checksum. Nothing was changed.
+ERR_CANNOT_READ=Cannot read %s: %s
+ERR_CANNOT_REPLACE=Cannot replace %s: %s
+ERR_DOWNLOAD=Could not download from GitHub. Is there a connection?
+ERR_CANNOT_RUN=Could not run %s: %s
+ERR_NO_DOWNLOADER=Updating needs curl or wget, and neither was found.
+ERR_NO_SHA256SUM=Checking the download needs sha256sum: %s
+ERR_CHECK_FAILED=Checking the download failed.
+
+# Errors
+ERR_NOT_A_FOLDER=Not a folder: %s
+ERR_NO_SUCH_FOLDER=No such folder: %s
+ERR_CHOOSE_FOLDER=Choose a folder to look in
+ERR_IN_FILE_NAME=File name: %s
+ERR_IN_TEXT=Containing text: %s
+ERR_MIN_NOT_NUMBER=Minimum size is not a number: %s
+ERR_MAX_NOT_NUMBER=Maximum size is not a number: %s
+ERR_MIN_OVER_MAX=Minimum size is larger than maximum size
+ERR_IN_OWNER=Owner: %s
+ERR_IN_GROUP=Group: %s
+ERR_IN_PERMISSIONS=Permissions: %s
+ERR_DATES=%s: the "From" date is later than the "To" date
+ERR_SAVE_SETTINGS=Could not save settings: %s
+ERR_NO_TERMINAL=No terminal program was found
+ERR_MODE=not a permission mode: %s (try 644 or rw-r--r--)
+ERR_NO_USER=no such user: %s
+ERR_NO_GROUP=no such group: %s
+ERR_HEX=a hex search is x followed by byte pairs with no spaces, for example x1BFFDB
+ERR_HEX_NAMES=hex searches apply to file contents only
+ERR_UNEXPECTED_PAREN=unexpected ")"
+ERR_MISSING_QUOTE=missing closing quote
+ERR_TOO_LONG=expression is too long
+ERR_MISSING_PAREN=missing ")"
+ERR_MISSING_WORD=a word is missing
+ERR_LINE_TOO_LONG=a line is too long to search with this expression
+ERR_DOCUMENT_TOO_LARGE=document too large to extract
+ERR_PDF=unreadable PDF
+ERR_PDF_DETAIL=unreadable PDF: %s
+ERR_TOO_DEEP=not opened: more than %s archives deep
+ERR_FIRST_VOLUME=the first volume of this set is missing
+ERR_ARCHIVE_DAMAGED=the archive is damaged
+ERR_MEMBERS=%s members could not be opened: %s
+ERR_MEMBERS_ONE=%s member could not be opened: %s
+ERR_PASSWORD=password protected
+ERR_VOLUME_MISSING=a volume of this set is missing, or the set is inside an archive
+ERR_UNPACK_LIMIT=not opened: over the unpack limit of %s %s

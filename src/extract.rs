@@ -1,5 +1,6 @@
 //! Plain text out of PDF, Office and OpenDocument files.
 
+use crate::lang::{tr, trf};
 use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -39,7 +40,7 @@ pub fn read_limited(reader: impl Read) -> Result<Vec<u8>, String> {
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
     if data.len() as u64 > MAX_DOCUMENT {
-        return Err("document too large to extract".into());
+        return Err(tr("ERR_DOCUMENT_TOO_LARGE"));
     }
     Ok(data)
 }
@@ -50,8 +51,8 @@ pub fn text(kind: Kind, data: &[u8]) -> Result<String, String> {
         Kind::Pdf => catch_unwind(AssertUnwindSafe(|| {
             pdf_extract::extract_text_from_mem(data)
         }))
-        .map_err(|_| "unreadable PDF".to_owned())?
-        .map_err(|e| format!("unreadable PDF: {e}")),
+        .map_err(|_| tr("ERR_PDF"))?
+        .map_err(|e| trf("ERR_PDF_DETAIL", &[&e.to_string()])),
         _ => office(kind, data),
     }
 }
@@ -106,7 +107,7 @@ fn office(kind: Kind, data: &[u8]) -> Result<String, String> {
             paragraphs(&xml, &mut out)?;
         }
         if out.len() as u64 > MAX_DOCUMENT {
-            return Err("document too large to extract".into());
+            return Err(tr("ERR_DOCUMENT_TOO_LARGE"));
         }
     }
     Ok(out)

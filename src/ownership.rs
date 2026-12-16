@@ -1,5 +1,6 @@
 //! Owner, group and permission filters.
 
+use crate::lang::trf;
 use nix::unistd::{Group, User};
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +35,7 @@ impl Permissions {
 /// Reads `644`, `4755`, `rw-r--r--` or `-rwsr-xr-x`.
 pub fn parse_mode(text: &str) -> Result<u32, String> {
     let text = text.trim();
-    let error = || format!("not a permission mode: {text} (try 644 or rw-r--r--)");
+    let error = || trf("ERR_MODE", &[text]);
     if (3..=4).contains(&text.len()) && text.bytes().all(|b| matches!(b, b'0'..=b'7')) {
         return u32::from_str_radix(text, 8).map_err(|_| error());
     }
@@ -76,7 +77,7 @@ pub fn user_id(text: &str) -> Result<u32, String> {
     }
     match User::from_name(text) {
         Ok(Some(user)) => Ok(user.uid.as_raw()),
-        _ => Err(format!("no such user: {text}")),
+        _ => Err(trf("ERR_NO_USER", &[text])),
     }
 }
 
@@ -88,7 +89,7 @@ pub fn group_id(text: &str) -> Result<u32, String> {
     }
     match Group::from_name(text) {
         Ok(Some(group)) => Ok(group.gid.as_raw()),
-        _ => Err(format!("no such group: {text}")),
+        _ => Err(trf("ERR_NO_GROUP", &[text])),
     }
 }
 

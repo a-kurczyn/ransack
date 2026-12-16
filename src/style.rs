@@ -444,6 +444,46 @@ pub fn sort_header(ui: &mut egui::Ui, label: &str, direction: Option<bool>) -> R
     response
 }
 
+/// A system font file (and face index, for collections) matching the
+/// fontconfig `pattern`.
+fn system_font(pattern: &str) -> Option<(std::path::PathBuf, u32)> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{index}\n%{file}", pattern])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (index, file) = text.split_once('\n')?;
+    // For variable fonts the high bits hold a named instance.
+    let index = index.parse::<u32>().ok()? & 0xFFFF;
+    Some((file.into(), index))
+}
+
+/// Adds system fonts for Chinese and Japanese, which egui's own fonts lack, and
+/// for Korean when `korean`: those are large, so only loaded when needed.
+pub fn install_fallback_fonts(ctx: &egui::Context, korean: bool) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut add = |id: &str, font: Option<(std::path::PathBuf, u32)>| {
+        let Some((path, index)) = font else { return };
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = index;
+        fonts.font_data.insert(id.into(), std::sync::Arc::new(data));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push(id.into());
+        }
+    };
+    let cjk = system_font("Droid Sans Fallback")
+        .filter(|(p, _)| p.to_string_lossy().contains("DroidSansFallback"))
+        .or_else(|| system_font("sans-serif:lang=ja"));
+    add("cjk_fallback", cjk);
+    if korean {
+        add("korean_fallback", system_font("sans-serif:lang=ko"));
+    }
+    ctx.set_fonts(fonts);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
