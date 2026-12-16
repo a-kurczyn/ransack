@@ -1121,7 +1121,7 @@ impl App {
     fn summary(&self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Search Statistics").strong().underline());
         ui.add_space(12.0);
-        let (mut checked, mut checked_bytes, mut errors) = (0, 0, 0);
+        let (mut checked, mut errors) = (0, 0);
         let mut status = if self.checking.is_some() {
             "Checking folders...".to_owned()
         } else if self.cancelled {
@@ -1132,7 +1132,6 @@ impl App {
         if let Some(run) = &self.run {
             let shared = &run.handle.shared;
             checked = shared.checked.load(Ordering::Relaxed);
-            checked_bytes = shared.checked_bytes.load(Ordering::Relaxed);
             errors = shared.errors.load(Ordering::Relaxed);
             let state = if run.paused {
                 "Paused"
@@ -1163,7 +1162,7 @@ impl App {
                     ui.end_row();
                 }
                 ui.label("Checked:");
-                ui.label(format!("{checked} items ({})", human_size(checked_bytes)));
+                ui.label(format!("{checked} items"));
                 ui.end_row();
                 if errors > 0 {
                     let red = ui.visuals().error_fg_color;

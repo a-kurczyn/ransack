@@ -216,7 +216,6 @@ pub struct Found {
 #[derive(Default)]
 pub struct Shared {
     pub checked: AtomicU64,
-    pub checked_bytes: AtomicU64,
     pub found: AtomicU64,
     pub errors: AtomicU64,
     pub error_log: Mutex<Vec<String>>,
@@ -549,9 +548,25 @@ impl Run<'_> {
         }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy();
+        let q = self.query;
+        // A file whose name rules it out is only counted: nothing about it is
+        // looked up. It may still be an archive with matching names inside.
+        if q.name.as_ref().is_some_and(|m| !m.is_match(&name)) {
+            self.count();
+            if q.archives
+                && let Err(e) = self.search_file_archive(path, &name, None)
+            {
+                let meta = entry.metadata();
+                let (size, facts) = meta.map_or_else(
+                    |_| (0, Facts::default()),
+                    |meta| (meta.len(), Facts::of(&meta)),
+                );
+                self.unreadable(path, None, size, facts, e);
+            }
+            return;
+        }
         // When the file is going to be opened whatever its metadata says, the
         // metadata is taken from the open file: no second walk of the path.
-        let q = self.query;
         let opens_anyway = q.content.is_some()
             && q.min_size.is_none()
             && q.max_size.is_none()
@@ -564,8 +579,7 @@ impl Run<'_> {
             && q.owner.is_none()
             && q.group.is_none()
             && q.permissions.is_none()
-            && !q.skips_contents(&name)
-            && q.name.as_ref().is_none_or(|m| m.is_match(&name));
+            && !q.skips_contents(&name);
         if opens_anyway
             && let Ok(file) = open(path)
             && let Ok(meta) = file.metadata()
@@ -586,7 +600,7 @@ impl Run<'_> {
 
     fn visit_file_with(&self, path: &Path, name: &str, meta: &Metadata, opened: Option<File>) {
         let (size, facts) = (meta.len(), Facts::of(meta));
-        self.count(size);
+        self.count();
 
         let mut failed = false;
         if !self.query.skips_contents(name) && self.query.metadata_ok(name, size, facts) {
@@ -671,9 +685,8 @@ impl Run<'_> {
         });
     }
 
-    fn count(&self, size: u64) {
+    fn count(&self) {
         self.shared.checked.fetch_add(1, Ordering::Relaxed);
-        self.shared.checked_bytes.fetch_add(size, Ordering::Relaxed);
     }
 
     /// Whether a file is worth reading on several threads. A hard disk has
@@ -759,7 +772,7 @@ impl Run<'_> {
         reader: impl Read,
     ) {
         let name = member.rsplit('/').next().unwrap_or(&member).to_owned();
-        self.count(size);
+        self.count();
         if self.query.skips_contents(&name) || !self.query.metadata_ok(&name, size, facts) {
             return;
         }

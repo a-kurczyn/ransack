@@ -241,6 +241,35 @@ fn broken_documents_are_counted_not_fatal() {
 }
 
 #[test]
+fn files_ruled_out_by_name_are_counted_and_archives_still_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "keep.txt", b"x");
+    write(dir.path(), "other.log", b"x");
+    write(
+        dir.path(),
+        "pack.zip",
+        &zip_bytes(&[("inside.txt", b"x"), ("inside.log", b"x")]),
+    );
+    write(dir.path(), "bad.zip", b"not a zip");
+    let mut q = query(dir.path());
+    q.name = name(".txt");
+    assert_eq!(run(q.clone()), ["keep.txt"]);
+    let handle = spawn(q.clone());
+    assert_eq!(handle.results.iter().count(), 1);
+    assert_eq!(handle.shared.checked.load(Ordering::Relaxed), 4);
+
+    q.archives = true;
+    let handle = spawn(q);
+    let results: Vec<Found> = handle.results.iter().collect();
+    let members: Vec<_> = results.iter().filter_map(|f| f.member.as_deref()).collect();
+    assert_eq!(members, ["inside.txt"]);
+    let unreadable: Vec<_> = results.iter().filter(|f| f.error.is_some()).collect();
+    assert_eq!(unreadable.len(), 1);
+    assert!(unreadable[0].path.ends_with("bad.zip"));
+    assert_eq!(unreadable[0].size, 9);
+}
+
+#[test]
 fn stop_ends_a_paused_search() {
     let dir = tree();
     let handle = spawn(query(dir.path()));
