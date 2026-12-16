@@ -2972,7 +2972,7 @@ checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "ransack"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "bzip2",
  "chrono",
