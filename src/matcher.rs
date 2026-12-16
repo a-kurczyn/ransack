@@ -108,7 +108,8 @@ impl Matcher {
         Self::new(pattern, ignore_case, syntax, |term| {
             if term.contains(['*', '?']) {
                 let body = regex::escape(term).replace(r"\*", ".*").replace(r"\?", ".");
-                format!("^{body}$")
+                // A file name may hold a line break.
+                format!("(?s)^{body}$")
             } else {
                 regex::escape(term)
             }
@@ -651,6 +652,20 @@ mod tests {
         assert!(!name("*.rs").is_match("main.rs.bak"));
         assert!(name("a?c*").is_match("ABCdef"));
         assert!(!name("a?c*").is_match("xabc"));
+    }
+
+    #[test]
+    fn wildcards_match_names_with_line_breaks() {
+        assert!(name("*").is_match("new\nline.txt"));
+        assert!(name("*.txt").is_match("new\nline.txt"));
+        assert!(name("new?line.*").is_match("new\nline.txt"));
+        assert!(name("new*").is_match("new\r\nline"));
+        assert!(!name("*.txt").is_match("a.txt\n.bak"));
+        assert!(
+            Matcher::name("*.txt AND new*", true, Syntax::Boolean)
+                .unwrap()
+                .is_match("new\nline.txt")
+        );
     }
 
     #[test]

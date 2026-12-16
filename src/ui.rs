@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -1962,12 +1963,18 @@ fn results_csv<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
             if i > 0 {
                 out.push(',');
             }
+            // A spreadsheet takes a field that starts like this for a formula,
+            // and a file can be named anything.
+            let field = match field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+                true => Cow::Owned(format!("'{field}")),
+                false => Cow::Borrowed(field.as_str()),
+            };
             if field.contains([',', '"', '\n', '\r']) {
                 out.push('"');
                 out.push_str(&field.replace('"', "\"\""));
                 out.push('"');
             } else {
-                out.push_str(field);
+                out.push_str(&field);
             }
         }
         out.push_str("\r\n");
@@ -2510,6 +2517,37 @@ mod tests {
             !bad.ends_with(','),
             "the reason is in the last column: {bad}"
         );
+    }
+
+    #[test]
+    fn csv_names_cannot_start_a_formula() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = [
+            "=SUM(A1).txt",
+            "+cmd.txt",
+            "-dash.txt",
+            "@home.txt",
+            "=a,b.txt",
+            "plain-1.txt",
+        ];
+        for name in names {
+            std::fs::write(dir.path().join(name), "needle").unwrap();
+        }
+        let mut app = app(dir.path());
+        app.typed.text = "needle".into();
+        app.start();
+        wait(&mut app, |app| !app.running());
+        let csv = results_csv(app.order.iter().map(|&i| &app.rows[i]));
+        for start in [
+            "'=SUM(A1).txt,",
+            "'+cmd.txt,",
+            "'-dash.txt,",
+            "'@home.txt,",
+            "\"'=a,b.txt\",",
+            "plain-1.txt,",
+        ] {
+            assert!(csv.contains(&format!("\r\n{start}")), "{start} in {csv}");
+        }
     }
 
     #[test]
