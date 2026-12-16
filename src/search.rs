@@ -3,17 +3,16 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata, OpenOptions};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{
-    Receiver, RecvTimeoutError, SyncSender, TryRecvError, channel, sync_channel,
-};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::SystemTime;
 
 use bzip2::read::MultiBzDecoder;
 use chrono::TimeZone;
@@ -218,10 +217,8 @@ pub struct Found {
 #[derive(Default)]
 pub struct Shared {
     pub checked: AtomicU64,
-    /// Files on disk the search is done with, and how many there are in all:
-    /// zero until that has been counted. Archive members are in neither.
+    /// How much of the search is done, out of [`WHOLE`].
     done: AtomicU64,
-    total: AtomicU64,
     pub found: AtomicU64,
     pub errors: AtomicU64,
     pub error_log: Mutex<Vec<String>>,
@@ -247,11 +244,13 @@ impl Shared {
         self.resume.notify_all();
     }
 
-    /// How many files are done, out of how many, once the total is known.
-    pub fn progress(&self) -> Option<(u64, u64)> {
-        let total = self.total.load(Ordering::Relaxed);
+    /// How much of the search is done, from 0 to 1. Every folder's share is
+    /// split evenly among what it holds, so this needs no count of the files
+    /// beforehand, and moves faster through some folders than others.
+    pub fn progress(&self) -> f32 {
         // Files can appear while the search runs.
-        (total > 0).then(|| (self.done.load(Ordering::Relaxed).min(total), total))
+        let done = self.done.load(Ordering::Relaxed).min(WHOLE);
+        (done as f64 / WHOLE as f64) as f32
     }
 
     pub fn is_finished(&self) -> bool {
@@ -421,34 +420,13 @@ fn run(query: &Query, shared: &Arc<Shared>, tx: &SyncSender<Found>) {
     shared.hard_disk.store(hard_disk, Ordering::Relaxed);
     shared.threads.store(threads, Ordering::Relaxed);
     if let Some(selection) = &query.selection {
-        let total = selection.items.len() as u64;
-        shared.total.store(total, Ordering::Relaxed);
         return ctx.run_selection(selection, threads);
     }
-    std::thread::scope(|scope| {
-        // Dropped when the search is over, which ends the count.
-        let (searching, over) = channel::<()>();
-        // On a hard disk a second walk would pull the heads away from the search.
-        if !hard_disk {
-            let roots = &roots;
-            scope.spawn(move || {
-                if over.recv_timeout(COUNT_AFTER) != Err(RecvTimeoutError::Timeout) {
-                    return;
-                }
-                let over = Mutex::new(over);
-                let searching = || over.lock().unwrap().try_recv() == Err(TryRecvError::Empty);
-                if let Some(total) = count_files(query, roots, threads, shared, &searching) {
-                    shared.total.store(total, Ordering::Relaxed);
-                }
-            });
-        }
-        walk(query, shared, tx, &roots, threads);
-        drop(searching);
-    });
+    walk(query, shared, tx, &roots, threads);
 }
 
-/// A search that is over sooner than this needs no progress bar.
-const COUNT_AFTER: Duration = Duration::from_millis(500);
+/// The whole of a search, in the units its progress is kept in.
+const WHOLE: u64 = 1 << 62;
 
 fn walker(query: &Query, roots: &[PathBuf], threads: usize) -> WalkParallel {
     let mut builder = WalkBuilder::new(&roots[0]);
@@ -460,40 +438,65 @@ fn walker(query: &Query, roots: &[PathBuf], threads: usize) -> WalkParallel {
         .follow_links(false)
         .max_depth((!query.subfolders).then_some(1))
         // A folder asked for by name is searched even if it is one.
-        // Compared as text: splitting every path into parts is slow.
-        .filter_entry(|e| e.depth() == 0 || !PSEUDO.iter().any(|p| e.path().as_os_str() == *p))
+        .filter_entry(|e| e.depth() == 0 || !is_pseudo(e.path()))
         .threads(threads);
     builder.build_parallel()
 }
 
-/// How many files a walk of `roots` will visit, from the folder listings
-/// alone. `None` if the search stopped or ended before the count did.
-fn count_files(
-    query: &Query,
-    roots: &[PathBuf],
-    threads: usize,
-    shared: &Shared,
-    searching: &(dyn Fn() -> bool + Sync),
-) -> Option<u64> {
-    let total = AtomicU64::new(0);
-    let cut_short = AtomicBool::new(false);
-    walker(query, roots, threads).run(|| {
-        Box::new(|entry| {
-            let file = entry.is_ok_and(|e| e.file_type().is_some_and(|t| t.is_file()));
-            if !file {
-                return WalkState::Continue;
+fn is_pseudo(path: &Path) -> bool {
+    // Compared as text: splitting every path into parts is slow.
+    PSEUDO.iter().any(|p| path.as_os_str() == *p)
+}
+
+/// What each entry of a walk is worth towards its progress.
+struct Shares {
+    root: u64,
+    /// By folder, what each thing directly in it is worth. Keyed by a hash of
+    /// the path, to stay small on a drive with a million folders.
+    of: RwLock<HashMap<u64, u64>>,
+    hasher: RandomState,
+}
+
+impl Shares {
+    fn new(roots: usize) -> Self {
+        Self {
+            root: WHOLE / roots as u64,
+            of: RwLock::default(),
+            hasher: RandomState::new(),
+        }
+    }
+
+    /// Called once for every entry, a folder before what is in it. Returns
+    /// what is finished with the entry itself: all of its share, unless it is
+    /// a folder whose contents are still to come and will bring it in.
+    fn finished(&self, entry: &DirEntry, subfolders: bool) -> u64 {
+        let path = entry.path();
+        let share = match path.parent() {
+            _ if entry.depth() == 0 => self.root,
+            Some(parent) => {
+                let key = self.hasher.hash_one(parent);
+                self.of.read().unwrap().get(&key).copied().unwrap_or(0)
             }
-            // Looked at now and then: it takes a lock.
-            let seen = total.fetch_add(1, Ordering::Relaxed);
-            let over = seen.is_multiple_of(256) && !searching();
-            if over || shared.is_stopped() {
-                cut_short.store(true, Ordering::Relaxed);
-                return WalkState::Quit;
-            }
-            WalkState::Continue
-        })
-    });
-    (!cut_short.into_inner()).then(|| total.into_inner())
+            None => 0,
+        };
+        let entered =
+            entry.file_type().is_some_and(|t| t.is_dir()) && (subfolders || entry.depth() == 0);
+        if !entered {
+            return share;
+        }
+        let inside = std::fs::read_dir(path).map_or(0, |entries| {
+            // Only the top of the filesystem has any to leave out.
+            let top = path.parent().is_none();
+            let walked = |e: &std::fs::DirEntry| !(top && is_pseudo(&e.path()));
+            entries.filter(|e| e.as_ref().is_ok_and(walked)).count() as u64
+        });
+        if inside == 0 {
+            return share;
+        }
+        let key = self.hasher.hash_one(path);
+        self.of.write().unwrap().insert(key, share / inside);
+        0
+    }
 }
 
 fn walk(
@@ -503,6 +506,7 @@ fn walk(
     roots: &[PathBuf],
     threads: usize,
 ) {
+    let shares = &Shares::new(roots.len());
     walker(query, roots, threads).run(|| {
         // Threads sharing a regex wait on each other for its scratch memory.
         let own = query.clone();
@@ -518,8 +522,9 @@ fn walk(
             match entry {
                 Ok(entry) => {
                     ctx.visit(&entry);
-                    if entry.file_type().is_some_and(|t| t.is_file()) {
-                        shared.done.fetch_add(1, Ordering::Relaxed);
+                    let finished = shares.finished(&entry, own.subfolders);
+                    if finished > 0 {
+                        shared.done.fetch_add(finished, Ordering::Relaxed);
                     }
                 }
                 Err(e) => ctx.unwalkable(&e),
@@ -585,7 +590,8 @@ impl Run<'_> {
                             break;
                         };
                         self.visit_item(item);
-                        self.shared.done.fetch_add(1, Ordering::Relaxed);
+                        let share = WHOLE / selection.items.len() as u64;
+                        self.shared.done.fetch_add(share, Ordering::Relaxed);
                     }
                 });
             }
@@ -1404,41 +1410,63 @@ mod tests {
         }
     }
 
-    /// The bar ends at 100% only if the count and the search agree on what a
-    /// file is.
-    #[test]
-    fn the_count_is_of_the_files_the_search_goes_through() {
-        let dir = tree();
-        for (subfolders, files) in [(true, 6), (false, 4)] {
-            let query = query(dir.path(), subfolders);
-            let roots = distinct_roots(&query);
-            let counted = count_files(&query, &roots, 4, &Shared::default(), &|| true);
-            assert_eq!(counted, Some(files));
+    /// How far the bar got by the end of a search.
+    fn reached(query: Query) -> f32 {
+        let handle = spawn(query);
+        let _ = handle.results.iter().count();
+        handle.shared.progress()
+    }
 
-            let handle = spawn(query);
-            let found: Vec<Found> = handle.results.iter().collect();
-            assert!(found.iter().any(|f| f.member.is_some()));
-            assert_eq!(handle.shared.done.load(Ordering::Relaxed), files);
+    #[test]
+    fn a_finished_search_has_reached_the_end() {
+        let dir = tree();
+        std::fs::create_dir(dir.path().join("empty")).unwrap();
+        for subfolders in [true, false] {
+            let at = reached(query(dir.path(), subfolders));
+            assert!(at > 0.9999, "{subfolders}: {at}");
         }
+        let mut two = query(&dir.path().join("deep"), true);
+        two.more_roots = vec![dir.path().join("empty")];
+        assert!(reached(two) > 0.9999);
+        assert!(reached(query(&dir.path().join("one"), true)) > 0.9999);
     }
 
     #[test]
-    fn a_count_that_is_cut_short_gives_no_total() {
+    fn a_folder_that_cannot_be_opened_does_not_hold_the_bar_back() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tree();
-        let query = query(dir.path(), true);
-        let roots = distinct_roots(&query);
-        let shared = Shared::default();
-        assert_eq!(count_files(&query, &roots, 1, &shared, &|| false), None);
-        shared.stop();
-        assert_eq!(count_files(&query, &roots, 1, &shared, &|| true), None);
+        let locked = dir.path().join("deep/deeper");
+        let set = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set(0o000);
+        let at = reached(query(dir.path(), true));
+        set(0o755);
+        assert!(at > 0.9999, "{at}");
     }
 
+    /// A folder's share is split evenly among what is in it.
     #[test]
-    fn progress_needs_a_total_and_stops_at_it() {
-        let shared = Shared::default();
-        shared.done.store(7, Ordering::Relaxed);
-        assert_eq!(shared.progress(), None);
-        shared.total.store(5, Ordering::Relaxed);
-        assert_eq!(shared.progress(), Some((5, 5)));
+    fn each_entry_brings_in_its_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for name in ["a", "b", "c", "sub/d", "sub/e"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        let shares = Shares::new(1);
+        let mut brought = HashMap::new();
+        let walk = WalkBuilder::new(root).standard_filters(false).build();
+        for entry in walk {
+            let entry = entry.unwrap();
+            let name = entry.path().strip_prefix(root).unwrap().to_owned();
+            brought.insert(name, shares.finished(&entry, true));
+        }
+        let got = |name: &str| brought[Path::new(name)];
+        assert_eq!(got(""), 0);
+        assert_eq!(got("sub"), 0);
+        assert_eq!(got("a"), WHOLE / 4);
+        assert_eq!(got("sub/d"), WHOLE / 8);
+        assert_eq!(brought.values().sum::<u64>(), WHOLE);
     }
 }
