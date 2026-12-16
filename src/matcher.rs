@@ -150,6 +150,25 @@ impl Matcher {
         Ok(matcher)
     }
 
+    /// As [`Matcher::content`], for matches that are whole words: with no
+    /// letter, digit or underscore right before or right after. A byte search
+    /// has no words and stays as it is.
+    pub fn whole_words(pattern: &str, ignore_case: bool, syntax: Syntax) -> Result<Self, String> {
+        let mut matcher = Self::content(pattern, ignore_case, syntax)?;
+        // The filters that skip text are left alone: whatever holds a whole
+        // word also holds the text they look for.
+        for term in &mut matcher.terms {
+            let source = format!(r"\b{{start-half}}(?:{})\b{{end-half}}", term.as_str());
+            *term = RegexBuilder::new(&source)
+                .case_insensitive(ignore_case)
+                .build()
+                .map_err(|e| e.to_string())?;
+        }
+        // A cut in a long line would pass for the edge of a word.
+        matcher.overlap = None;
+        Ok(matcher)
+    }
+
     fn hex(pattern: &str) -> Result<Self, String> {
         let help = || tr("ERR_HEX");
         let digits = pattern.strip_prefix(['x', 'X']).ok_or_else(help)?;

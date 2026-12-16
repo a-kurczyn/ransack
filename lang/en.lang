@@ -234,3 +234,12 @@ ERR_MEMBERS_ONE=%s member could not be opened: %s
 ERR_PASSWORD=password protected
 ERR_VOLUME_MISSING=a volume of this set is missing, or the set is inside an archive
 ERR_UNPACK_LIMIT=not opened: over the unpack limit of %s %s
+
+# Whole words, export, moving between matches
+WHOLE_WORD=Whole words
+EXPORT_CSV=Export results to CSV...
+COL_ERROR=Error
+ERR_EXPORT=Could not write %s: %s
+PREV_HIT=Previous match
+NEXT_HIT=Next match
+KEY_F3=Go to the next or previous match in a file

@@ -922,3 +922,73 @@ fn boolean_searches_are_read_in_full() {
     assert!(found[0].partial.is_none());
     assert_eq!(found[0].hits, 2);
 }
+
+/// Which files of `files` match, and how many hits each has.
+fn word_hits(
+    pattern: &str,
+    ignore_case: bool,
+    syntax: Syntax,
+    files: &[(&str, &[u8])],
+) -> Vec<(String, u64)> {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, contents) in files {
+        std::fs::write(dir.path().join(name), contents).unwrap();
+    }
+    let handle = ransack::search::spawn(Query {
+        root: dir.path().into(),
+        subfolders: true,
+        content: Some(Matcher::whole_words(pattern, ignore_case, syntax).unwrap()),
+        ..Query::default()
+    });
+    let mut found: Vec<_> = handle
+        .results
+        .iter()
+        .map(|f| {
+            (
+                f.path.file_name().unwrap().to_string_lossy().into_owned(),
+                f.hits,
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn whole_words_only() {
+    let files: &[(&str, &[u8])] = &[
+        ("yes", b"cat\n(cat) cat. CAT-nap\nthe cat"),
+        ("no", b"concat cats cat_ cat9 _cat"),
+        ("accent-after", "cat\u{e9}".as_bytes()),
+        ("latin-1", b"cat\xe9 and caf\xe9 cat"),
+    ];
+    let found = word_hits("cat", true, Syntax::Plain, files);
+    assert_eq!(found, [("latin-1".to_owned(), 1), ("yes".to_owned(), 5)]);
+    let found = word_hits("cat", false, Syntax::Plain, files);
+    assert_eq!(found, [("latin-1".to_owned(), 1), ("yes".to_owned(), 4)]);
+}
+
+#[test]
+fn whole_words_with_accents_in_both_encodings() {
+    let files: &[(&str, &[u8])] = &[
+        ("utf8", "un caf\u{e9} solo".as_bytes()),
+        ("latin-1", b"un caf\xe9 solo"),
+        ("longer", "cafeter\u{ed}a caf\u{e9}s".as_bytes()),
+    ];
+    let found = word_hits("caf\u{e9}", false, Syntax::Plain, files);
+    assert_eq!(found, [("latin-1".to_owned(), 1), ("utf8".to_owned(), 1)]);
+}
+
+#[test]
+fn whole_words_in_regular_expressions_and_boolean_terms() {
+    let files: &[(&str, &[u8])] = &[
+        ("a", b"int x; print(x); uint y"),
+        ("b", b"print only"),
+        ("c", b"int and long"),
+    ];
+    let found = word_hits("in.|long", false, Syntax::Regex, files);
+    assert_eq!(found, [("a".to_owned(), 1), ("c".to_owned(), 2)]);
+    // The excluded term is a whole word too: "a" has "uint", not "long".
+    let found = word_hits("int NOT long", false, Syntax::Boolean, files);
+    assert_eq!(found, [("a".to_owned(), 1)]);
+}

@@ -91,6 +91,8 @@ pub struct Settings {
     pub documents: bool,
     pub archives: bool,
     pub binaries: bool,
+    /// Text is only found as whole words.
+    pub whole_words: bool,
     /// Index into the size units.
     pub unit: usize,
     pub min: String,
@@ -139,6 +141,7 @@ impl Default for Settings {
             documents: true,
             archives: false,
             binaries: false,
+            whole_words: false,
             unit: 1,
             min: String::new(),
             max: String::new(),

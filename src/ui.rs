@@ -129,7 +129,14 @@ fn build_query(
         .transpose()
         .map_err(|e| trf("ERR_IN_FILE_NAME", &[&e]))?;
     let content = (!typed.text.is_empty())
-        .then(|| Matcher::content(&typed.text, settings.text_any_case, settings.text_syntax))
+        .then(|| {
+            let build = if settings.whole_words {
+                Matcher::whole_words
+            } else {
+                Matcher::content
+            };
+            build(&typed.text, settings.text_any_case, settings.text_syntax)
+        })
         .transpose()
         .map_err(|e| trf("ERR_IN_TEXT", &[&e]))?;
     let size = |field: &str, label: &str| -> Result<Option<u64>, String> {
@@ -463,6 +470,12 @@ pub struct App {
     unreadable: usize,
     /// Those rows are left out of the list. Not saved.
     hide_unreadable: bool,
+    /// The highlighted match the Hits panel is at, and the row it belongs to.
+    hit: (Option<usize>, usize),
+    /// Scroll the Hits panel to that match.
+    show_hit: bool,
+    /// An export to CSV that is choosing its file or writing it.
+    exporting: Option<Receiver<Result<(), String>>>,
     /// Whether the Korean font is loaded: only for a Korean window, or for
     /// Settings, which lists that language by name.
     korean_font: bool,
@@ -566,6 +579,9 @@ impl App {
             found_bytes: 0,
             unreadable: 0,
             hide_unreadable: false,
+            hit: (None, 0),
+            show_hit: false,
+            exporting: None,
             korean_font: false,
             about: None,
             update: Update::default(),
@@ -626,6 +642,29 @@ impl App {
         self.picking = Some(rx);
     }
 
+    /// Writes the results shown, in the order shown, to a file the user picks.
+    fn export(&mut self, ctx: &egui::Context) {
+        if self.exporting.is_some() {
+            return;
+        }
+        let text = results_csv(self.order.iter().map(|&i| &self.rows[i]));
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new()
+                .add_filter("CSV", &["csv"])
+                .set_file_name("ransack-results.csv");
+            let result = match dialog.save_file() {
+                Some(path) => std::fs::write(&path, text)
+                    .map_err(|e| trf("ERR_EXPORT", &[&path.display().to_string(), &e.to_string()])),
+                None => Ok(()),
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.exporting = Some(rx);
+    }
+
     fn running(&self) -> bool {
         self.checking.is_some() || self.run.as_ref().is_some_and(|r| !r.done)
     }
@@ -644,6 +683,7 @@ impl App {
         self.found_bytes = 0;
         self.unreadable = 0;
         self.hide_unreadable = false;
+        self.hit = (None, 0);
         self.message = None;
         self.cancelled = false;
         let scope = self.scope.as_ref().map(|(selection, _)| selection.clone());
@@ -1081,7 +1121,7 @@ impl App {
         if by_key {
             egui::Popup::toggle_id(ui.ctx(), egui::Popup::default_response_id(&menu));
         }
-        let picked = main_menu(&menu, by_key);
+        let picked = main_menu(&menu, by_key, !self.order.is_empty());
         if (used - reserved).abs() > 0.5 {
             self.controls_width = used;
             ui.ctx().request_repaint();
@@ -1106,6 +1146,7 @@ impl App {
             Some(Pick::Settings) => self.preferences = true,
             Some(Pick::Shortcuts) => self.shortcuts = true,
             Some(Pick::Syntax) => self.help = true,
+            Some(Pick::Export) => self.export(ui.ctx()),
             Some(Pick::Update) => self.update.ask(ui.ctx()),
             Some(Pick::ReportBug) => self.message = open(Path::new(NEW_ISSUE)).err(),
             Some(Pick::About) => self.about = Some(About::default()),
@@ -1234,7 +1275,17 @@ impl App {
         }
     }
 
-    fn hits(&self, ui: &mut egui::Ui) {
+    fn hits(&mut self, ui: &mut egui::Ui) {
+        if self.hit.0 != self.focus {
+            self.hit = (self.focus, 0);
+        }
+        let mut current = self.hit.1;
+        let mut show = std::mem::take(&mut self.show_hit);
+        let covered = self.about.is_some()
+            || self.preferences
+            || self.help
+            || self.shortcuts
+            || self.update.is_open();
         let Some(row) = self.focus.and_then(|i| self.rows.get(i)) else {
             ui.label(tr("SELECT_A_RESULT"));
             return;
@@ -1255,6 +1306,43 @@ impl App {
         }
         let (hits, shown) = (row.found.hits.to_string(), row.found.lines.len());
         ui.label(trf("HITS_SHOWN", &[&hits, &shown.to_string()]));
+        let total: usize = row.found.lines.iter().map(|l| l.ranges.len()).sum();
+        if total > 0 {
+            current = current.min(total - 1);
+            let mut step = 0;
+            if !covered {
+                ui.input(|i| {
+                    if i.key_pressed(Key::F3) {
+                        step = if i.modifiers.shift { total - 1 } else { 1 };
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let previous = format!("{} (Shift+F3)", tr("PREV_HIT"));
+                if ui.button("⏶").on_hover_text(previous).clicked() {
+                    step = total - 1;
+                }
+                let next = format!("{} (F3)", tr("NEXT_HIT"));
+                if ui.button("⏷").on_hover_text(next).clicked() {
+                    step = 1;
+                }
+                if step > 0 {
+                    current = (current + step) % total;
+                    show = true;
+                }
+                ui.label(format!("{} / {total}", current + 1));
+            });
+        }
+        // The line the current match is on, and which of that line's it is.
+        let mut at_hit = (usize::MAX, 0);
+        let mut before = 0;
+        for (i, line) in row.found.lines.iter().enumerate() {
+            if current < before + line.ranges.len() {
+                at_hit = (i, current - before);
+                break;
+            }
+            before += line.ranges.len();
+        }
         ui.separator();
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let plain = TextFormat::simple(font.clone(), ui.visuals().text_color());
@@ -1262,41 +1350,62 @@ impl App {
             background: Color32::from_rgb(255, 226, 90),
             ..TextFormat::simple(font.clone(), Color32::BLACK)
         };
+        let chosen = TextFormat {
+            background: Color32::from_rgb(255, 140, 40),
+            ..marked.clone()
+        };
         let number = TextFormat::simple(font, ui.visuals().weak_text_color());
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
-        egui::ScrollArea::both().auto_shrink(false).show_rows(
-            ui,
-            height,
-            row.found.lines.len(),
-            |ui, range| {
-                for line in &row.found.lines[range] {
-                    let mut job = LayoutJob::default();
-                    let place = if line.at_offset {
-                        format!("{:08X}  ", line.number)
-                    } else {
-                        format!("{:>6}  ", line.number)
-                    };
-                    job.append(&place, 0.0, number.clone());
-                    let mut at = 0;
-                    for &(start, end) in &line.ranges {
-                        let parts = (line.text.get(at..start), line.text.get(start..end));
-                        if let (Some(before), Some(hit)) = parts {
-                            job.append(before, 0.0, plain.clone());
-                            job.append(hit, 0.0, marked.clone());
-                            at = end;
+        let mut area = egui::ScrollArea::both().auto_shrink(false);
+        if show && at_hit.0 != usize::MAX {
+            // Only the lines in view are drawn, so the line is brought there
+            // first; the match itself is scrolled to once it is drawn.
+            let step = height + ui.spacing().item_spacing.y;
+            let top = at_hit.0 as f32 * step - ui.available_height() / 3.0;
+            area = area.vertical_scroll_offset(top.max(0.0));
+        }
+        area.show_rows(ui, height, row.found.lines.len(), |ui, range| {
+            for (index, line) in range.clone().zip(&row.found.lines[range]) {
+                let mut job = LayoutJob::default();
+                let place = if line.at_offset {
+                    format!("{:08X}  ", line.number)
+                } else {
+                    format!("{:>6}  ", line.number)
+                };
+                job.append(&place, 0.0, number.clone());
+                let mut at = 0;
+                let mut target = None;
+                for (n, &(start, end)) in line.ranges.iter().enumerate() {
+                    let parts = (line.text.get(at..start), line.text.get(start..end));
+                    if let (Some(before), Some(hit)) = parts {
+                        job.append(before, 0.0, plain.clone());
+                        let here = (index, n) == at_hit;
+                        if here {
+                            target = Some(job.text.chars().count());
                         }
+                        job.append(hit, 0.0, if here { &chosen } else { &marked }.clone());
+                        at = end;
                     }
-                    job.append(&line.text[at..], 0.0, plain.clone());
-                    ui.add(egui::Label::new(job).extend().sense(egui::Sense::click()))
-                        .context_menu(|ui| {
-                            if ui.button(tr("COPY_TO_CLIPBOARD")).clicked() {
-                                ui.ctx().copy_text(line.text.clone());
-                                ui.close();
-                            }
-                        });
                 }
-            },
-        );
+                job.append(&line.text[at..], 0.0, plain.clone());
+                let galley =
+                    (show && target.is_some()).then(|| ui.painter().layout_job(job.clone()));
+                let response = ui.add(egui::Label::new(job).extend().sense(egui::Sense::click()));
+                if let (Some(galley), Some(target)) = (galley, target) {
+                    let cursor = egui::text::CCursor::new(target);
+                    let place = galley.pos_from_cursor(cursor);
+                    let place = place.translate(response.rect.min.to_vec2());
+                    ui.scroll_to_rect(place.expand2(egui::vec2(60.0, 0.0)), None);
+                }
+                response.context_menu(|ui| {
+                    if ui.button(tr("COPY_TO_CLIPBOARD")).clicked() {
+                        ui.ctx().copy_text(line.text.clone());
+                        ui.close();
+                    }
+                });
+            }
+        });
+        self.hit.1 = current;
     }
 
     fn table(&mut self, ui: &mut egui::Ui) {
@@ -1682,6 +1791,7 @@ enum Pick {
     Settings,
     Shortcuts,
     Syntax,
+    Export,
     Update,
     ReportBug,
     About,
@@ -1690,7 +1800,7 @@ enum Pick {
 
 /// The main menu under `button`. Opened by the keyboard, its first entry takes
 /// the focus, so that the arrows move through it.
-fn main_menu(button: &egui::Response, by_key: bool) -> Option<Pick> {
+fn main_menu(button: &egui::Response, by_key: bool, results: bool) -> Option<Pick> {
     let mut picked = None;
     let mut focus = by_key;
     egui::Popup::menu(button).show(|ui| {
@@ -1707,6 +1817,10 @@ fn main_menu(button: &egui::Response, by_key: bool) -> Option<Pick> {
         item(ui, &tr("SETTINGS"), "", Pick::Settings);
         item(ui, &tr("SHORTCUTS"), "", Pick::Shortcuts);
         item(ui, &tr("SYNTAX"), "", Pick::Syntax);
+        ui.separator();
+        ui.add_enabled_ui(results, |ui| {
+            item(ui, &tr("EXPORT_CSV"), "", Pick::Export);
+        });
         ui.separator();
         item(ui, &tr("CHECK_UPDATES"), "", Pick::Update);
         item(ui, &tr("REPORT_BUG"), "", Pick::ReportBug);
@@ -1840,6 +1954,55 @@ fn history(
     });
 }
 
+/// The results as a CSV file. It starts with a byte order mark, without which
+/// spreadsheets read accented names wrongly.
+fn results_csv<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
+    fn line(out: &mut String, fields: &[String]) {
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if field.contains([',', '"', '\n', '\r']) {
+                out.push('"');
+                out.push_str(&field.replace('"', "\"\""));
+                out.push('"');
+            } else {
+                out.push_str(field);
+            }
+        }
+        out.push_str("\r\n");
+    }
+    let mut out = String::from('\u{feff}');
+    let columns = [
+        "COL_NAME",
+        "COL_LOCATION",
+        "COL_SIZE",
+        "COL_TYPE",
+        "COL_MODIFIED",
+        "COL_CREATED",
+        "COL_ACCESSED",
+        "COL_ERROR",
+    ];
+    line(&mut out, &columns.map(tr));
+    for row in rows {
+        let found = &row.found;
+        line(
+            &mut out,
+            &[
+                row.name.clone(),
+                row.location.clone(),
+                found.size.to_string(),
+                row.kind.clone(),
+                format_time(found.modified),
+                format_time(found.created),
+                format_time(found.accessed),
+                found.error.clone().unwrap_or_default(),
+            ],
+        );
+    }
+    out
+}
+
 /// Whether a row passes the filters on the list.
 fn shows(row: &Row, types: &BTreeSet<String>, hide_unreadable: bool) -> bool {
     (types.is_empty() || types.contains(&row.kind))
@@ -1950,6 +2113,11 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
                 ui.radio_value(value, Syntax::Regex, tr("REGEX"));
                 ui.radio_value(value, Syntax::Hex, tr("HEX"));
             });
+            ui.end_row();
+            ui.label("");
+            // Bytes have no words.
+            let words = egui::Checkbox::new(&mut settings.whole_words, tr("WHOLE_WORD"));
+            ui.add_enabled(settings.text_syntax != Syntax::Hex, words);
             ui.end_row();
             ui.label(tr("SEARCH_INSIDE"));
             ui.horizontal(|ui| {
@@ -2224,6 +2392,15 @@ impl eframe::App for App {
             }
             self.picking = None;
         }
+        if let Some(rx) = &self.exporting
+            && let Ok(result) = rx.try_recv()
+        {
+            self.exporting = None;
+            if let Err(e) = result {
+                self.message = Some(e);
+                self.tab = Tab::Summary;
+            }
+        }
         Panel::top("form").show(ui, |ui| self.form_panel(ui));
         Panel::right("side")
             .resizable(true)
@@ -2313,6 +2490,26 @@ mod tests {
         assert!(app.rows.is_empty() && app.order.is_empty());
         assert!(app.run.is_none(), "would show as finished");
         assert!(app.message.is_some());
+    }
+
+    #[test]
+    fn results_export_as_csv() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a, \"b\".txt"), "needle").unwrap();
+        std::fs::write(dir.path().join("bad.docx"), "not a document").unwrap();
+        let mut app = app(dir.path());
+        app.typed.text = "needle".into();
+        app.start();
+        wait(&mut app, |app| !app.running());
+        let csv = results_csv(app.order.iter().map(|&i| &app.rows[i]));
+        assert!(csv.starts_with("\u{feff}Name,Location,Size,Type,"));
+        assert_eq!(csv.matches("\r\n").count(), 3);
+        assert!(csv.contains("\r\n\"a, \"\"b\"\".txt\","), "{csv}");
+        let bad = csv.lines().find(|l| l.starts_with("bad.docx,")).unwrap();
+        assert!(
+            !bad.ends_with(','),
+            "the reason is in the last column: {bad}"
+        );
     }
 
     #[test]

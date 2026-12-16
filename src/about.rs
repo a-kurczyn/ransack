@@ -127,13 +127,14 @@ pub fn syntax_help(ctx: &egui::Context) -> bool {
     !(close || modal.should_close())
 }
 
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 10] = [
     ("Enter", "KEY_ENTER"),
     ("Tab, Shift+Tab", "KEY_TAB"),
     ("Up, Down", "KEY_UP_DOWN"),
     ("Ctrl+click", "KEY_CTRL_CLICK"),
     ("Shift+click", "KEY_SHIFT_CLICK"),
     ("Ctrl+A", "KEY_CTRL_A"),
+    ("F3, Shift+F3", "KEY_F3"),
     ("Escape", "KEY_ESCAPE"),
     ("F10", "KEY_F10"),
     ("Ctrl+Q", "KEY_QUIT"),
