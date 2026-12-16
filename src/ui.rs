@@ -1169,22 +1169,6 @@ impl App {
                 ui.label("Checked:");
                 ui.label(format!("{checked} items"));
                 ui.end_row();
-                // A finished search has nothing left to show progress of.
-                if let Some(run) = &self.run
-                    && (!run.done || run.handle.shared.is_stopped())
-                    && run.elapsed() >= Duration::from_millis(500)
-                {
-                    let done = run.handle.shared.progress();
-                    // Not 100 while there is still something being read.
-                    let percent = ((done * 100.0) as u32).min(99);
-                    ui.label("Progress:");
-                    ui.add(
-                        egui::ProgressBar::new(done)
-                            .desired_width(160.0)
-                            .text(format!("{percent}%")),
-                    );
-                    ui.end_row();
-                }
                 if errors > 0 {
                     let red = ui.visuals().error_fg_color;
                     ui.colored_label(red, "Unreadable:");

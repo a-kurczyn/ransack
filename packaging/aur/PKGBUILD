@@ -33,7 +33,7 @@ source=("git+$url.git#tag=v$pkgver"
         'io.github.a_kurczyn.ransack.metainfo.xml')
 sha256sums=('SKIP'
             'a8b18698bfc1d0130e3ccc839be39183a5a3c56cb21b2de4ed6817bf30b6f68f'
-            '103a1fc96c1ec62637bc571e8a7f520dc9cacf093d9ad295c0a5113c976516c1')
+            '269816805459ed1dc6ffd4319ab433d16b394021cd42a8d2e6ac2852e6a23007')
 
 prepare() {
   cd "$pkgname"
