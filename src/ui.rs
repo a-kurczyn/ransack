@@ -914,9 +914,9 @@ impl App {
                 keys.iter().map(width).fold(0.0_f32, f32::max)
             };
             let buttons = text_width(ui, &["START", "PAUSE", "RESUME", "STOP"]);
-            let buttons_width = (buttons + 20.0).max(82.0);
+            let buttons_width = (buttons + 20.0).clamp(82.0, 200.0);
             let labels = text_width(ui, &["FILE_NAME_LABEL", "TEXT_LABEL", "LOOK_IN_LABEL"]);
-            let labels_width = (labels + 4.0).max(110.0);
+            let labels_width = (labels + 4.0).clamp(110.0, 240.0);
             let rows_width = ui.available_width() - buttons_width - ui.spacing().item_spacing.x;
             ui.vertical(|ui| {
                 ui.set_width(rows_width);
@@ -930,7 +930,7 @@ impl App {
                             let left = egui::Layout::left_to_right(egui::Align::Center);
                             ui.allocate_ui_with_layout(size, left, |ui| {
                                 ui.set_min_size(size);
-                                ui.label(label);
+                                ui.add(egui::Label::new(label).truncate());
                             });
                             let field = (ui.available_width() - reserved).max(200.0);
                             let response = ui.add_sized([field, 24.0], edit);
@@ -1039,15 +1039,17 @@ impl App {
             });
 
             ui.vertical(|ui| {
+                ui.set_max_width(buttons_width);
                 let size = egui::vec2(buttons_width, style::tool_size(ui));
                 let button = |ui: &mut egui::Ui, enabled: bool, label: &str| {
-                    ui.add_enabled(enabled, egui::Button::new(label).min_size(size))
+                    ui.add_enabled(enabled, egui::Button::new(label).truncate().min_size(size))
                 };
                 let accent = ui.visuals().selection.bg_fill;
                 let on_accent = ui.visuals().selection.stroke.color;
                 let primary =
                     egui::Button::new(RichText::new(tr("START")).color(on_accent).strong())
                         .fill(accent)
+                        .truncate()
                         .min_size(size);
                 let response = ui.add_enabled(!running, primary);
                 if response.clicked() {
@@ -1962,6 +1964,15 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
         });
 }
 
+/// A click on a dialog brings it to the front, where it would cover the lists
+/// that open from it.
+fn keep_in_front(ctx: &egui::Context, list: &egui::Response) {
+    let popup = list.id.with("popup"); // How egui derives it.
+    if egui::Popup::is_id_open(ctx, popup) {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, popup));
+    }
+}
+
 /// Draws the settings that are not about one search. False once closed.
 fn settings_window(ctx: &egui::Context, settings: &mut Settings, kde: bool) -> bool {
     let mut close = false;
@@ -1988,7 +1999,7 @@ fn settings_window(ctx: &egui::Context, settings: &mut Settings, kde: bool) -> b
                     .iter()
                     .find(|(code, _)| *code == settings.language);
                 let shown = current.map_or(settings.language.clone(), |(_, name)| name.clone());
-                egui::ComboBox::from_id_salt("language")
+                let list = egui::ComboBox::from_id_salt("language")
                     .width(140.0)
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
@@ -2001,6 +2012,7 @@ fn settings_window(ctx: &egui::Context, settings: &mut Settings, kde: bool) -> b
                             }
                         }
                     });
+                keep_in_front(ui.ctx(), &list.response);
                 ui.end_row();
                 ui.label(tr("HISTORY_LABEL"));
                 ui.horizontal(|ui| {
@@ -2024,7 +2036,7 @@ fn settings_window(ctx: &egui::Context, settings: &mut Settings, kde: bool) -> b
                     .on_hover_text(tr("UNPACK_TIP"));
                     let unit = &mut settings.unpack_unit;
                     *unit = (*unit).min(UNPACK_UNITS.len() - 1);
-                    egui::ComboBox::from_id_salt("unpack unit")
+                    let list = egui::ComboBox::from_id_salt("unpack unit")
                         .width(60.0)
                         .selected_text(UNPACK_UNITS[*unit].0)
                         .show_ui(ui, |ui| {
@@ -2032,6 +2044,7 @@ fn settings_window(ctx: &egui::Context, settings: &mut Settings, kde: bool) -> b
                                 ui.selectable_value(unit, i, *label);
                             }
                         });
+                    keep_in_front(ui.ctx(), &list.response);
                     ui.label(tr("PER_FILE"));
                 });
                 ui.end_row();
