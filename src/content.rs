@@ -280,7 +280,16 @@ impl Strings<'_> {
             let before = self.found.lines.len();
             let text = decode(&run.bytes);
             let (matcher, seen, found) = (self.matcher, &mut self.seen, &mut self.found);
-            match_piece(&text, usize::MAX, run.start, matcher, seen, found);
+            let mut from_the_start = vec![0; matcher.terms.len()];
+            match_piece(
+                &text,
+                usize::MAX,
+                run.start,
+                matcher,
+                &mut from_the_start,
+                seen,
+                found,
+            );
             for line in &mut found.lines[before..] {
                 line.at_offset = true;
             }
@@ -492,6 +501,9 @@ fn lines_part(
     let mut found = Matches::default();
     let mut seen = vec![false; matcher.terms.len()];
     let mut buf = Vec::new();
+    // Per term: bytes at the start of `buf` that a match already counted in
+    // the previous piece of the same line runs into.
+    let mut covered = vec![0; matcher.terms.len()];
     let mut number = from.line.max(1);
     // Where the reader is, and where the first matching line starts.
     let mut offset = from.offset;
@@ -586,14 +598,18 @@ fn lines_part(
             while end > 0 && matches!(buf[end - 1], b'\n' | b'\r') {
                 end -= 1;
             }
+            let text = decode(&buf[..end]);
+            let mut skip = decoded(&covered, &buf[..end], &text, matches!(text, Cow::Owned(_)));
             match_piece(
-                &decode(&buf[..end]),
+                &text,
                 usize::MAX,
                 number,
                 matcher,
+                &mut skip,
                 &mut seen,
                 &mut found,
             );
+            covered.fill(0);
             buf.clear();
             number += 1;
         } else {
@@ -616,7 +632,18 @@ fn lines_part(
                     .0
                     .len(),
             };
-            match_piece(&text, limit, number, matcher, &mut seen, &mut found);
+            let mut ends = decoded(&covered, &buf[..end], &text, matches!(text, Cow::Owned(_)));
+            match_piece(
+                &text, limit, number, matcher, &mut ends, &mut seen, &mut found,
+            );
+            for (covered, &end) in covered.iter_mut().zip(&ends) {
+                *covered = match text {
+                    _ if end <= limit => 0,
+                    Cow::Borrowed(_) => end - limit,
+                    // One byte of the file per character.
+                    Cow::Owned(_) => text[limit..end].chars().count(),
+                };
+            }
             buf.drain(..keep);
             if !keep_going() {
                 break;
@@ -673,11 +700,38 @@ fn decode(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
+/// Positions in `bytes` as positions in `text`, which is `bytes` decoded.
+fn decoded(positions: &[usize], bytes: &[u8], text: &str, latin: bool) -> Vec<usize> {
+    positions
+        .iter()
+        .map(|&at| match latin {
+            _ if at == 0 => 0,
+            true => decode_latin(&bytes[..at.min(bytes.len())]).len(),
+            _ => {
+                let mut at = at.min(text.len());
+                while !text.is_char_boundary(at) {
+                    at += 1;
+                }
+                at
+            }
+        })
+        .collect()
+}
+
+fn decode_latin(bytes: &[u8]) -> Cow<'_, str> {
+    encoding_rs::WINDOWS_1252
+        .decode_without_bom_handling(bytes)
+        .0
+}
+
+/// Counts the matches in `text` that start before `limit`. `ends` holds per
+/// term where to start looking, and is left at the end of the last match.
 fn match_piece(
     text: &str,
     limit: usize,
     number: u64,
     matcher: &Matcher,
+    ends: &mut [usize],
     seen: &mut [bool],
     found: &mut Matches,
 ) {
@@ -688,11 +742,19 @@ fn match_piece(
         if !matcher.wanted[i] || !seen[i] {
             continue;
         }
-        for (n, m) in term
-            .find_iter(text)
+        let from = ends[i];
+        let after = |m: &regex::Match<'_>| {
+            let next = match m.is_empty() {
+                true => m.end() + text[m.end()..].chars().next()?.len_utf8(),
+                false => m.end(),
+            };
+            term.find_at(text, next)
+        };
+        for (n, m) in std::iter::successors(term.find_at(text, from), after)
             .take_while(|m| m.start() < limit)
             .enumerate()
         {
+            ends[i] = m.end();
             found.hits += 1;
             if n < 32 {
                 ranges.push((m.start(), m.end()));
@@ -1167,6 +1229,34 @@ mod tests {
             let found = run(&data, "needle").unwrap();
             assert_eq!(found.hits, 2, "offset {at}");
             assert_eq!(found.lines[1].number, 2, "offset {at}");
+        }
+    }
+
+    /// A line too long for one piece is searched in overlapping pieces. A match
+    /// that runs from one into the next is one match.
+    #[test]
+    fn huge_line_counts_matches_across_pieces_once() {
+        let mut data = vec![b'a'; 3 * MAX_SEGMENT];
+        data.push(b'\n');
+        let expected = (3 * MAX_SEGMENT / 7) as u64;
+        assert_eq!(run(&data, "aaaaaaa").unwrap().hits, expected);
+
+        // A match placed at every position around the first cut.
+        let cut = MAX_SEGMENT - OVERLAP;
+        for latin in [false, true] {
+            for shift in 0..12 {
+                let mut data = vec![b'.'; MAX_SEGMENT + 3 * OVERLAP];
+                if latin {
+                    data[10] = 0xE9;
+                    data[cut + 100] = 0xE9;
+                }
+                let at = cut - 6 + shift;
+                data[at..at + 6].copy_from_slice(b"xyxyxy");
+                assert_eq!(run(&data, "xyxy").unwrap().hits, 1, "{latin} {shift}");
+                let m = Matcher::content("y?xy", false, Syntax::Regex).unwrap();
+                let found = scan(data.as_slice(), &m, &|| true).unwrap();
+                assert_eq!(found.unwrap().hits, 3, "{latin} {shift}");
+            }
         }
     }
 
