@@ -461,6 +461,8 @@ pub struct App {
     found_bytes: u64,
     /// Rows that are there only because they could not be read.
     unreadable: usize,
+    /// Those rows are left out of the list. Not saved.
+    hide_unreadable: bool,
     /// The "About" panel, while it is open.
     about: Option<About>,
     /// Kept apart from the panel, so that closing it does not forget an update.
@@ -557,6 +559,7 @@ impl App {
             scope: None,
             found_bytes: 0,
             unreadable: 0,
+            hide_unreadable: false,
             about: None,
             update: Update::default(),
             preferences: false,
@@ -633,6 +636,7 @@ impl App {
         self.anchor = None;
         self.found_bytes = 0;
         self.unreadable = 0;
+        self.hide_unreadable = false;
         self.message = None;
         self.cancelled = false;
         let scope = self.scope.as_ref().map(|(selection, _)| selection.clone());
@@ -736,7 +740,7 @@ impl App {
                 self.found_bytes += found.size;
             }
             let row = Row::new(found);
-            if self.types.is_empty() || self.types.contains(&row.kind) {
+            if shows(&row, &self.types, self.hide_unreadable) {
                 self.order.push(self.rows.len());
             }
             if !self.kinds.contains(&row.kind) {
@@ -820,10 +824,10 @@ impl App {
         }
     }
 
-    /// Rebuilds the shown rows after the type filter changed.
+    /// Rebuilds the shown rows after a filter changed.
     fn refilter(&mut self) {
-        let (rows, types) = (&self.rows, &self.types);
-        let shown = |i: usize| types.is_empty() || types.contains(&rows[i].kind);
+        let (rows, types, hide) = (&self.rows, &self.types, self.hide_unreadable);
+        let shown = |i: usize| shows(&rows[i], types, hide);
         self.order = (0..rows.len()).filter(|&i| shown(i)).collect();
         // Hidden rows must not be acted on from the menu.
         self.selection.retain(|&i| shown(i));
@@ -1118,7 +1122,8 @@ impl App {
         }
     }
 
-    fn summary(&self, ui: &mut egui::Ui) {
+    fn summary(&mut self, ui: &mut egui::Ui) {
+        let mut toggle = false;
         ui.label(RichText::new("Search Statistics").strong().underline());
         ui.add_space(12.0);
         let (mut checked, mut errors) = (0, 0);
@@ -1183,7 +1188,14 @@ impl App {
                 if errors > 0 {
                     let red = ui.visuals().error_fg_color;
                     ui.colored_label(red, "Unreadable:");
-                    ui.colored_label(red, format!("{errors} items, listed in red"));
+                    ui.horizontal(|ui| {
+                        ui.colored_label(red, format!("{errors} items"));
+                        // Some errors have no row to show or hide.
+                        if self.unreadable > 0 {
+                            let label = if self.hide_unreadable { "View" } else { "Hide" };
+                            toggle = ui.button(label).clicked();
+                        }
+                    });
                     ui.end_row();
                 }
                 if let Some(run) = &self.run {
@@ -1208,21 +1220,10 @@ impl App {
             ui.add_space(12.0);
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
-        // Only needed for errors that have no row of their own.
-        if errors > self.unreadable as u64 {
-            ui.add_space(12.0);
-            egui::CollapsingHeader::new(format!("{errors} items could not be read")).show(
-                ui,
-                |ui| {
-                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                        if let Some(run) = &self.run {
-                            for line in run.handle.shared.error_log.lock().unwrap().iter() {
-                                ui.add(egui::Label::new(line).extend());
-                            }
-                        }
-                    });
-                },
-            );
+        if toggle {
+            self.hide_unreadable = !self.hide_unreadable;
+            self.refilter();
+            ui.ctx().request_repaint();
         }
     }
 
@@ -1839,6 +1840,12 @@ fn history(
     });
 }
 
+/// Whether a row passes the filters on the list.
+fn shows(row: &Row, types: &BTreeSet<String>, hide_unreadable: bool) -> bool {
+    (types.is_empty() || types.contains(&row.kind))
+        && !(hide_unreadable && row.found.error.is_some())
+}
+
 /// The drop-down on the Type header: tick the types to show.
 fn type_menu(ui: &mut egui::Ui, kinds: &BTreeSet<String>, types: &mut BTreeSet<String>) {
     let button = style::filter_button(ui, !types.is_empty(), "Filter by type");
@@ -2249,6 +2256,34 @@ mod tests {
         assert!(app.rows.is_empty() && app.order.is_empty());
         assert!(app.run.is_none(), "would show as finished");
         assert!(app.message.is_some());
+    }
+
+    #[test]
+    fn unreadable_rows_can_be_hidden_and_viewed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("good.txt"), "needle").unwrap();
+        std::fs::write(dir.path().join("bad.docx"), "not a document").unwrap();
+        let mut app = app(dir.path());
+        app.typed.text = "needle".into();
+        app.start();
+        wait(&mut app, |app| !app.running());
+        assert_eq!((app.order.len(), app.unreadable), (2, 1));
+
+        let bad = app.rows.iter().position(|r| r.found.error.is_some());
+        app.selection = app.order.iter().copied().collect();
+        app.hide_unreadable = true;
+        app.refilter();
+        assert_eq!(app.order.len(), 1);
+        assert!(!app.order.contains(&bad.unwrap()));
+        assert!(!app.selection.contains(&bad.unwrap()), "could be acted on");
+
+        app.hide_unreadable = false;
+        app.refilter();
+        assert_eq!(app.order.len(), 2);
+
+        app.hide_unreadable = true;
+        app.start();
+        assert!(!app.hide_unreadable, "a new search shows everything");
     }
 
     #[test]
