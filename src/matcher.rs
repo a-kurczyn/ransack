@@ -112,7 +112,8 @@ impl Matcher {
         matcher.raw = match syntax {
             Syntax::Plain => raw_filter(&[pattern.to_owned()], ignore_case),
             Syntax::Boolean => raw_filter(&boolean_terms(pattern)?, ignore_case),
-            _ => None,
+            Syntax::Regex => raw_regex_filter(pattern, ignore_case),
+            Syntax::Hex => None,
         };
         Ok(matcher)
     }
@@ -298,6 +299,42 @@ fn suffix_filter(pattern: &str, ignore_case: bool) -> Option<ByteRegex> {
         .map(|l| regex::escape(std::str::from_utf8(l.as_bytes()).unwrap_or_default()))
         .collect();
     ByteRegex::new(&forms.join("|")).ok()
+}
+
+/// ASCII strings one of which every match of `pattern` ends with (or else
+/// starts with), when case is not ignored, if there are a few and none is
+/// very short.
+fn required_literals(pattern: &str) -> Option<Vec<String>> {
+    let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
+    let usable = |l: &[u8]| l.len() >= 2 && l.is_ascii() && !l.contains(&b'\n');
+    [ExtractKind::Suffix, ExtractKind::Prefix]
+        .into_iter()
+        .find_map(|kind| {
+            let mut extractor = Extractor::new();
+            extractor.kind(kind);
+            let found = extractor.extract(&hir);
+            let literals = found.literals()?;
+            let ok = !literals.is_empty()
+                && literals.len() <= 32
+                && literals.iter().all(|l| usable(l.as_bytes()));
+            ok.then(|| {
+                literals
+                    .iter()
+                    .map(|l| String::from_utf8_lossy(l.as_bytes()).into_owned())
+                    .collect()
+            })
+        })
+}
+
+/// As [`raw_filter`], for a regular expression: finds the plain text every
+/// match must hold, as single bytes or UTF-16LE. Ignoring case maps each
+/// character to characters, so a match ignoring case holds one of the strings
+/// in some mix of cases.
+fn raw_regex_filter(pattern: &str, ignore_case: bool) -> Option<ByteRegex> {
+    let literals = required_literals(pattern)?;
+    // `raw_filter` already writes both forms of plain ASCII text; Unicode
+    // case folding is applied to the single byte form.
+    raw_filter(&literals, ignore_case)
 }
 
 /// The same expression, unable to match across a newline.

@@ -974,6 +974,11 @@ mod tests {
             ("needle AND other", false, Syntax::Boolean),
             ("NOT absent", false, Syntax::Boolean),
             ("absent", true, Syntax::Plain),
+            (r"ne+dle\b", false, Syntax::Regex),
+            (r"\w+ needle", true, Syntax::Regex),
+            (r"wide\s+\w+", false, Syntax::Regex),
+            (r"NeedLe|lait$", true, Syntax::Regex),
+            (r"\Acaf.", false, Syntax::Regex),
         ] {
             let filtered = Matcher::content(pattern, fold, syntax).unwrap();
             assert!(filtered.raw.is_some(), "{pattern}");
