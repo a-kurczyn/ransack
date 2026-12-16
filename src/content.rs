@@ -326,6 +326,8 @@ fn strings_part(
     let filter = matcher.raw.as_ref();
     // Set while going through a stretch with no place to cut it.
     let mut uncut = false;
+    // Bytes at the start of `buf` known to hold no place to cut.
+    let mut clean = 0usize;
     let mut buf = Vec::new();
     loop {
         let end = (&mut reader).take(CHUNK as u64).read_to_end(&mut buf)? == 0;
@@ -334,9 +336,16 @@ fn strings_part(
             let cut = if end {
                 Some(buf.len())
             } else {
-                buf.windows(2)
+                // What was looked through last time without luck is not again:
+                // a stretch with no place to cut would otherwise cost the
+                // square of its length.
+                let from = clean.saturating_sub(1);
+                let cut = buf[from..]
+                    .windows(2)
                     .rposition(|w| breaks_text(w[0]) && breaks_text(w[1]))
-                    .map(|i| i + 2)
+                    .map(|i| from + i + 2);
+                clean = if cut.is_some() { 0 } else { buf.len() };
+                cut
             };
             match cut {
                 Some(cut) => {
@@ -348,7 +357,7 @@ fn strings_part(
                     }
                     buf.drain(..cut);
                 }
-                None if buf.len() >= MAX_BLOCK => uncut = true,
+                None if buf.len() >= MAX_BLOCK => (uncut, clean) = (true, 0),
                 None => {}
             }
         }
@@ -989,6 +998,24 @@ mod tests {
                 .find(|(x, y)| x != y);
             assert_eq!(diff, None, "{pattern}");
         }
+    }
+
+    /// A stretch longer than `MAX_BLOCK` with no place to cut, then more.
+    #[test]
+    fn long_uncut_stretch_gives_the_same_results() {
+        let mut data = b"\0\x01needle\x01\x02".to_vec();
+        data.extend(std::iter::repeat_n(b'y', MAX_BLOCK + 3 * CHUNK + 5));
+        data.extend(b"needle\x01\x02");
+        data.extend(std::iter::repeat_n(0x90u8, 2 * CHUNK));
+        data.extend(b"\x01\x02x needle\x01\x02");
+        data.extend(std::iter::repeat_n(b'z', MAX_BLOCK + 7));
+        let filtered = Matcher::content("needle", false, Syntax::Plain).unwrap();
+        let mut plain = filtered.clone();
+        plain.raw = None;
+        let scan = |m: &Matcher| scan_with(&data[..], m, true, false, &|| true).unwrap();
+        let (a, b) = (scan(&filtered), scan(&plain));
+        assert_eq!(a.as_ref().map(|m| m.hits), Some(3));
+        assert_eq!(a, b);
     }
 
     #[test]
