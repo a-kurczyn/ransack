@@ -241,6 +241,7 @@ fn kde_visuals(kde: &KdeColors) -> egui::Visuals {
 #[derive(Clone, Copy)]
 pub enum Icon {
     Chevron,
+    ChevronUp,
     Folder,
     /// One folder in front of another.
     Folders,
@@ -273,6 +274,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool, name: &str) ->
     let at = |x: f32, y: f32| rect.min + Vec2::new(x * rect.width(), y * rect.height());
     match icon {
         Icon::Chevron => chevron(painter, rect.center(), rect.width() * 0.4, false, color),
+        Icon::ChevronUp => chevron(painter, rect.center(), rect.width() * 0.4, true, color),
         Icon::Folder => {
             let tab = vec![at(0.0, 0.0), at(0.45, 0.0), at(0.58, 0.22), at(0.0, 0.22)];
             painter.add(egui::Shape::closed_line(tab, stroke));

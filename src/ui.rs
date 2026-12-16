@@ -1319,11 +1319,11 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let previous = format!("{} (Shift+F3)", tr("PREV_HIT"));
-                if ui.button("⬆").on_hover_text(previous).clicked() {
+                if icon_button(ui, Icon::ChevronUp, false, &previous).clicked() {
                     step = total - 1;
                 }
                 let next = format!("{} (F3)", tr("NEXT_HIT"));
-                if ui.button("⬇").on_hover_text(next).clicked() {
+                if icon_button(ui, Icon::Chevron, false, &next).clicked() {
                     step = 1;
                 }
                 if step > 0 {
