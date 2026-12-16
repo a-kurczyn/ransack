@@ -30,15 +30,22 @@
   <screenshots>
     <screenshot type="default">
       <caption>Search results with the matching lines</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.2/docs/screenshot.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.3/docs/screenshot.png</image>
     </screenshot>
     <screenshot>
       <caption>Advanced search options</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.2/docs/advanced.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.3/docs/advanced.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.3" date="2026-12-15">
+      <description>
+        <ul>
+          <li>Searches that take a while show a progress bar</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.2" date="2026-12-15">
       <description>
         <ul>

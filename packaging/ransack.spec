@@ -1,5 +1,5 @@
 Name:           ransack
-Version:        1.0.2
+Version:        1.0.3
 Release:        1%{?dist}
 Summary:        Find files by name or contents
 
@@ -76,6 +76,9 @@ appstream-util validate-relax --nonet %{buildroot}%{_metainfodir}/io.github.a_ku
 %{_metainfodir}/io.github.a_kurczyn.%{name}.metainfo.xml
 
 %changelog
+* Tue Dec 15 2026 Alejandro Kurczyn <335237751+a-kurczyn@users.noreply.github.com> - 1.0.3-1
+- Update to 1.0.3
+
 * Tue Dec 15 2026 Alejandro Kurczyn <335237751+a-kurczyn@users.noreply.github.com> - 1.0.2-1
 - Update to 1.0.2
 
