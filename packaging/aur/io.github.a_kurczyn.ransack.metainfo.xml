@@ -30,15 +30,25 @@
   <screenshots>
     <screenshot type="default">
       <caption>Search results with the matching lines</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.3/docs/screenshot.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.4/docs/screenshot.png</image>
     </screenshot>
     <screenshot>
       <caption>Advanced search options</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.3/docs/advanced.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.4/docs/advanced.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.4" date="2026-12-16">
+      <description>
+        <ul>
+          <li>Whole word searches</li>
+          <li>Export results to CSV</li>
+          <li>Jump to the next or previous match in a file</li>
+          <li>Searches with * or ? no longer skip files with a line break in their name</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.3" date="2026-12-16">
       <description>
         <ul>

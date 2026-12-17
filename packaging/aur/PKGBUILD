@@ -1,7 +1,7 @@
 # Maintainer: Alejandro Kurczyn <335237751+a-kurczyn@users.noreply.github.com>
 
 pkgname=ransack
-pkgver=1.0.3
+pkgver=1.0.4
 pkgrel=1
 pkgdesc='Find files by name or contents, including documents, binaries and archives'
 arch=('x86_64')
@@ -32,8 +32,8 @@ source=("git+$url.git#tag=v$pkgver"
         'ransack.1'
         'io.github.a_kurczyn.ransack.metainfo.xml')
 sha256sums=('SKIP'
-            '42e643886c93e7c522c1770905f6c3e79a1ecb8eced3f6609616bf215dd99ac0'
-            '602a645875a2bd7c900f58be263a4d0f8335d939533bc0bd586b64ecb8b7b32f')
+            '3366730d283e0f3ca43e703874681cc836a30bbf297cfbdef06c8b08eba71a0a'
+            '75a70acc2cc9ae4ad2d06f1b8189ed9f392175f366c9b833ca88691b7e2b49bc')
 
 prepare() {
   cd "$pkgname"
