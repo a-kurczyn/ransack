@@ -1143,6 +1143,10 @@ fn a_folder_that_cannot_be_opened_is_still_reported_once() {
     let locked = dir.path().join("locked_actualizado");
     fs::create_dir_all(&locked).unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // The superuser can open it all the same.
+    if fs::read_dir(&locked).is_ok() {
+        return;
+    }
     let handle = spawn(Query {
         name: name("locked_actualizado"),
         ..query(dir.path())
@@ -1162,6 +1166,10 @@ fn a_locked_folder_is_reported_once_with_or_without_subfolders() {
         let locked = dir.path().join("locked_actualizado");
         fs::create_dir_all(&locked).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // The superuser can open it all the same.
+        if fs::read_dir(&locked).is_ok() {
+            return;
+        }
         let handle = spawn(Query {
             name: name("locked_actualizado"),
             subfolders,
