@@ -623,14 +623,18 @@ impl Run<'_> {
             return;
         }
         self.count();
-        // One that cannot be opened is reported by the walk, in red.
-        if std::fs::read_dir(path).is_err() {
-            return;
-        }
         let Ok(meta) = entry.metadata() else {
             return;
         };
         let facts = Facts::of(&meta);
+        // One that cannot be opened is listed in red, once. The walk reports
+        // it, unless it goes no deeper than this.
+        if let Err(e) = std::fs::read_dir(path) {
+            if !q.subfolders {
+                self.unreadable(path, None, 0, facts, e.to_string());
+            }
+            return;
+        }
         if !q.metadata_ok(&name, 0, facts) || self.shared.is_stopped() {
             return;
         }

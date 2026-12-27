@@ -1153,3 +1153,28 @@ fn a_folder_that_cannot_be_opened_is_still_reported_once() {
     assert_eq!(all.len(), 1, "{all:?}");
     assert!(all[0].folder && all[0].error.is_some());
 }
+
+#[test]
+fn a_locked_folder_is_reported_once_with_or_without_subfolders() {
+    use std::os::unix::fs::PermissionsExt;
+    for subfolders in [true, false] {
+        let dir = folders_tree();
+        let locked = dir.path().join("locked_actualizado");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let handle = spawn(Query {
+            name: name("locked_actualizado"),
+            subfolders,
+            ..query(dir.path())
+        });
+        let all: Vec<Found> = handle.results.iter().collect();
+        let errors = handle.shared.errors.load(Ordering::Relaxed);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(all.len(), 1, "subfolders {subfolders}: {all:?}");
+        assert!(
+            all[0].folder && all[0].error.is_some(),
+            "subfolders {subfolders}"
+        );
+        assert_eq!(errors, 1, "subfolders {subfolders}");
+    }
+}
