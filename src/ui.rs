@@ -1591,20 +1591,23 @@ impl App {
                             };
                             // The name has an icon in front: a folder, or a page.
                             let named = |ui: &mut egui::Ui| {
-                                let side = ui.text_style_height(&egui::TextStyle::Body);
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(side, side),
-                                    egui::Sense::hover(),
-                                );
-                                let color = colored(ui).unwrap_or_else(|| {
-                                    if row.found.folder {
-                                        style::folder_color(ui.visuals().dark_mode)
-                                    } else {
-                                        ui.visuals().weak_text_color()
-                                    }
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let side = ui.text_style_height(&egui::TextStyle::Body);
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(side, side),
+                                        egui::Sense::hover(),
+                                    );
+                                    let color = colored(ui).unwrap_or_else(|| {
+                                        if row.found.folder {
+                                            style::folder_color(ui.visuals().dark_mode)
+                                        } else {
+                                            ui.visuals().weak_text_color()
+                                        }
+                                    });
+                                    style::paint_entry(ui.painter(), rect, row.found.folder, color);
+                                    cell(ui, &row.name);
                                 });
-                                style::paint_entry(ui.painter(), rect, row.found.folder, color);
-                                cell(ui, &row.name);
                             };
                             for &column in &columns {
                                 table_row.col(|ui| match column {
