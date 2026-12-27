@@ -25,6 +25,8 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 - **Binary files too**: find the text inside programs and other binaries, or search any file for
   raw bytes, written like `x1BFFDB`.
 - **Case-insensitive by default**, set separately for names and contents with the **Aa** buttons.
+- **Whole words**: only find the text where no letter, digit or underscore comes right before or
+  after it, so `cat` is not found in `concat` or `cats`.
 - **Documents and archives.** Reads text files, PDF, DOCX, XLSX, PPTX, ODT, ODS and ODP, and
   optionally searches inside zip, jar, 7z, rar and tar files (plain, gz, xz, bz2 and zst), including archives inside archives.
 - **Filters** by size, modified, created and last access dates, owner, group and permissions.
@@ -37,13 +39,18 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
 ### Results
 
 - Columns for name, location, size, hits, type, modified, created and last access.
+- A small icon before each name, so folders stand out. When you search by name, the folders whose
+  names match are listed too.
 - Sort by any column, drag columns to reorder them, and resize them.
 - Filter the list by one or more file types.
-- A **Hits** panel with the matching lines, highlighted. Right-click a line to copy it.
+- A **Hits** panel with the matching lines, highlighted. Right-click a line to copy it. Move
+  between the matches with the arrow buttons, or **F3** and **Shift+F3**.
 - Files inside archives are listed in blue.
 - Unreadable files and folders are listed in red, with the reason.
 - Select several files (Ctrl+click, Shift+click, Ctrl+A), open them, explore their folder or
   copy their paths.
+- **Export to CSV** from the main menu: the results as listed, in the order shown, for a
+  spreadsheet.
 
 ![The drop-down on the Type column, with a checkbox for each file type found](docs/filter.png)
 
@@ -182,7 +189,7 @@ The arrows beside the fields list your recent entries.
 | <img src="docs/buttons/folder.png" width="28" height="28" alt="Folder"> | Folder | Choose a folder. Ctrl+click adds another one |
 | <img src="docs/buttons/folders.png" width="28" height="28" alt="Two folders"> | Two folders | Lit: subfolders are searched too |
 | <img src="docs/buttons/sliders.png" width="28" height="28" alt="Sliders"> | Sliders | Show or hide the advanced search options |
-| <img src="docs/buttons/menu.png" width="28" height="28" alt="Three lines"> | Three lines | Main menu: settings, keyboard shortcuts, search syntax, check for updates, report a bug, about, quit |
+| <img src="docs/buttons/menu.png" width="28" height="28" alt="Three lines"> | Three lines | Main menu: settings, keyboard shortcuts, search syntax, export results to CSV, check for updates, report a bug, about, quit |
 
 Several folders in **Look in** are separated by `;`.
 
@@ -207,6 +214,7 @@ The arrow on the **Type** header picks which types are shown. This filter is not
 |-----|--------|
 | Up / Down | Move through the results (with Shift, extend the selection) |
 | Enter | Open the current result |
+| F3 / Shift+F3 | Next / previous match in the Hits panel |
 | Ctrl+A | Select all results shown |
 | F10 | Open the main menu |
 | Ctrl+Q | Quit |
@@ -214,6 +222,12 @@ The arrow on the **Type** header picks which types are shown. This filter is not
 ### Search rules
 
 - A **File name** matches any part of the name. With `*` or `?` it must match the whole name.
+  Folders are listed when their name matches and the other filters allow it. Not when you also
+  search for text, or set a minimum or maximum size, since a folder has neither. Double-click a
+  folder to open it. **Explore here** and **Shell here** use the folder it is in.
+- **Whole words** treat letters, digits and underscores, in any script, as parts of a word, the
+  same as `rg -w`. It applies to each term of a boolean search, and has no meaning for **Hex**. A
+  line too long to search in one piece, over 1 GiB, is reported as an error instead.
 - A plain or regular expression search stops reading a text file at its first match, so its
   **Hits** stay blank until you click it. Documents, archive members, binaries, UTF-16 files and
   boolean or hex searches are read in full.
@@ -234,6 +248,9 @@ The arrow on the **Type** header picks which types are shown. This filter is not
   `name.7z.001`, `name.zip.001`, `name.tar.gz.001`... Results are listed under the first volume,
   and a missing volume shows in red. Sets stored inside another archive and WinZip's `.z01` sets
   are not joined.
+- The CSV has a byte order mark, so spreadsheets read accents right. Text that a spreadsheet
+  could take for a formula (starting with `=`, `+`, `-` or `@`) is written with a `'` in front.
+  A folder has no size in it.
 - Hidden files are searched. Symlinks are not followed. `/proc`, `/sys` and `/dev` are skipped
   unless you start inside them.
 - Size units are binary (1 KB = 1024 bytes). Both chosen dates are included.
@@ -254,6 +271,7 @@ The sliders button opens the advanced options:
 | Documents | Search inside PDF and office files | On |
 | Binaries | Find text inside binary files | Off |
 | Archives | Search inside archives | Off |
+| Whole words | Only find the text as whole words | Off |
 | Minimum and maximum size | A number, in bytes, KB, MB or GB | None |
 | Modified, created, last access | From and to dates | None |
 | Owner, group | A name or a numeric id | Any |
