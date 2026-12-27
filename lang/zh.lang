@@ -203,3 +203,4 @@ ERR_EXPORT=无法写入 %s: %s
 PREV_HIT=上一处匹配
 NEXT_HIT=下一处匹配
 KEY_F3=跳到文件中的下一处或上一处匹配
+KIND_FOLDER=文件夹

@@ -288,10 +288,13 @@ impl Row {
                 (name.to_owned(), location)
             }
         };
-        let kind = name
-            .rsplit_once('.')
-            .filter(|(stem, _)| !stem.is_empty())
-            .map_or_else(String::new, |(_, ext)| ext.to_uppercase());
+        let kind = match found.folder {
+            true => tr("KIND_FOLDER"),
+            false => name
+                .rsplit_once('.')
+                .filter(|(stem, _)| !stem.is_empty())
+                .map_or_else(String::new, |(_, ext)| ext.to_uppercase()),
+        };
         let lower = name
             .chars()
             .any(char::is_uppercase)
@@ -1297,6 +1300,10 @@ impl App {
             ui.colored_label(ui.visuals().error_fg_color, message);
             return;
         }
+        if row.found.folder {
+            ui.label(tr("KIND_FOLDER"));
+            return;
+        }
         if row.found.partial.is_some() {
             ui.label(tr("READING"));
             return;
@@ -1564,20 +1571,46 @@ impl App {
                             // The selection colour wins, to stay legible.
                             let unreadable = row.found.error.is_some();
                             let member = row.found.member.is_some();
+                            let colored = |ui: &egui::Ui| {
+                                if selected {
+                                    None
+                                } else if unreadable {
+                                    Some(ui.visuals().error_fg_color)
+                                } else if member {
+                                    Some(style::archive_color(ui.visuals().dark_mode))
+                                } else {
+                                    None
+                                }
+                            };
                             let cell = |ui: &mut egui::Ui, text: &str| {
                                 let mut text = RichText::new(text);
-                                if !selected && unreadable {
-                                    text = text.color(ui.visuals().error_fg_color);
-                                } else if !selected && member {
-                                    let dark = ui.visuals().dark_mode;
-                                    text = text.color(style::archive_color(dark));
+                                if let Some(color) = colored(ui) {
+                                    text = text.color(color);
                                 }
                                 ui.add(egui::Label::new(text).selectable(false).truncate());
                             };
+                            // The name has an icon in front: a folder, or a page.
+                            let named = |ui: &mut egui::Ui| {
+                                let side = ui.text_style_height(&egui::TextStyle::Body);
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(side, side),
+                                    egui::Sense::hover(),
+                                );
+                                let color = colored(ui).unwrap_or_else(|| {
+                                    if row.found.folder {
+                                        style::folder_color(ui.visuals().dark_mode)
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    }
+                                });
+                                style::paint_entry(ui.painter(), rect, row.found.folder, color);
+                                cell(ui, &row.name);
+                            };
                             for &column in &columns {
                                 table_row.col(|ui| match column {
-                                    ListColumn::Name => cell(ui, &row.name),
+                                    ListColumn::Name => named(ui),
                                     ListColumn::Location => cell(ui, &row.location),
+                                    ListColumn::Size if row.found.folder => {}
                                     ListColumn::Size => cell(ui, &human_size(row.found.size)),
                                     ListColumn::Hits if row.found.hits > 0 => {
                                         cell(ui, &row.found.hits.to_string())
@@ -1735,6 +1768,8 @@ impl App {
         };
         let path = &row.found.path;
         let entry = |row: &'_ Row| (row.found.path.clone(), row.found.member.clone());
+        // A folder holds no text of its own to search again.
+        let files = |row: &&Row| !row.found.folder;
         let selection_of = |entries: Vec<(PathBuf, Option<String>)>| {
             Selection::new(entries.iter().map(|(p, m)| (p.as_path(), m.as_deref())))
         };
@@ -1756,12 +1791,12 @@ impl App {
                 self.message = shell(path.parent().unwrap_or(path)).err();
             }
             Action::SearchSelection => {
-                let entries = self.selected_rows().map(entry).collect();
+                let entries = self.selected_rows().filter(files).map(entry).collect();
                 self.search_within(selection_of(entries), "SCOPE_SELECTION");
             }
             Action::SearchResults => {
                 let shown = self.order.iter().map(|&i| &self.rows[i]);
-                let entries = shown.map(entry).collect();
+                let entries = shown.filter(files).map(entry).collect();
                 self.search_within(selection_of(entries), "SCOPE_RESULTS");
             }
         }
@@ -1998,7 +2033,11 @@ fn results_csv<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
             &[
                 row.name.clone(),
                 row.location.clone(),
-                found.size.to_string(),
+                if found.folder {
+                    String::new()
+                } else {
+                    found.size.to_string()
+                },
                 row.kind.clone(),
                 format_time(found.modified),
                 format_time(found.created),
@@ -2517,6 +2556,40 @@ mod tests {
             !bad.ends_with(','),
             "the reason is in the last column: {bad}"
         );
+    }
+
+    #[test]
+    fn matching_folders_are_listed_as_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("FOTOS_ACTUALIZADO/sub")).unwrap();
+        std::fs::write(dir.path().join("FOTOS_ACTUALIZADO/sub/a.txt"), "x").unwrap();
+        std::fs::write(dir.path().join("actualizado.txt"), "hello").unwrap();
+        let mut app = app(dir.path());
+        app.typed.name = "actualizado".into();
+        app.start();
+        wait(&mut app, |app| !app.running());
+        let rows: Vec<_> = app
+            .order
+            .iter()
+            .map(|&i| (app.rows[i].name.as_str(), app.rows[i].kind.as_str()))
+            .collect();
+        assert!(rows.contains(&("FOTOS_ACTUALIZADO", "Folder")), "{rows:?}");
+        assert!(rows.contains(&("actualizado.txt", "TXT")), "{rows:?}");
+        assert_eq!(rows.len(), 2);
+        let csv = results_csv(app.order.iter().map(|&i| &app.rows[i]));
+        let folder = csv
+            .lines()
+            .find(|l| l.starts_with("FOTOS_ACTUALIZADO,"))
+            .unwrap();
+        assert!(
+            folder.contains(",,Folder,"),
+            "no size, and the type: {folder}"
+        );
+        // Only the file is searched again.
+        app.selection = (0..app.rows.len()).collect();
+        let ctx = egui::Context::default();
+        app.act(&ctx, 0, Action::SearchSelection);
+        assert_eq!(app.scope.as_ref().map(|(s, _)| s.len()), Some(1));
     }
 
     #[test]

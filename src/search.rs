@@ -207,6 +207,8 @@ pub struct Found {
     pub accessed: Option<SystemTime>,
     pub hits: u64,
     pub lines: Vec<Line>,
+    /// A folder whose name matched, which has no size, hits or lines.
+    pub folder: bool,
     /// Set when the hits and lines have not been collected yet.
     pub partial: Option<Resume>,
     /// Why it could not be read. Such an entry is not known to match.
@@ -543,6 +545,9 @@ impl Run<'_> {
     }
 
     fn visit(&self, entry: &DirEntry) {
+        if entry.file_type().is_some_and(|t| t.is_dir()) {
+            return self.visit_folder(entry);
+        }
         // Regular files only: FIFOs and devices would block.
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             return;
@@ -597,6 +602,52 @@ impl Run<'_> {
 
     fn visit_file(&self, path: &Path, name: &str, meta: &Metadata) {
         self.visit_file_with(path, name, meta, None);
+    }
+
+    /// A folder is in the list when its name matches and it passes the other
+    /// filters, as a file would. Only a search by name lists any: a folder
+    /// holds no text, and has no size.
+    fn visit_folder(&self, entry: &DirEntry) {
+        let q = self.query;
+        let Some(matcher) = &q.name else {
+            return;
+        };
+        // The folder searched is not one of its own results.
+        if entry.depth() == 0 || q.content.is_some() || q.min_size.is_some() || q.max_size.is_some()
+        {
+            return;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy();
+        if !matcher.is_match(&name) {
+            return;
+        }
+        self.count();
+        // One that cannot be opened is reported by the walk, in red.
+        if std::fs::read_dir(path).is_err() {
+            return;
+        }
+        let Ok(meta) = entry.metadata() else {
+            return;
+        };
+        let facts = Facts::of(&meta);
+        if !q.metadata_ok(&name, 0, facts) || self.shared.is_stopped() {
+            return;
+        }
+        self.shared.found.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(Found {
+            path: path.to_owned(),
+            member: None,
+            size: 0,
+            modified: facts.modified,
+            created: facts.created,
+            accessed: facts.accessed,
+            hits: 0,
+            lines: Vec::new(),
+            folder: true,
+            partial: None,
+            error: None,
+        });
     }
 
     fn visit_file_with(&self, path: &Path, name: &str, meta: &Metadata, opened: Option<File>) {
@@ -672,6 +723,8 @@ impl Run<'_> {
         if self.shared.is_stopped() {
             return;
         }
+        let folder =
+            member.is_none() && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
         let _ = self.tx.send(Found {
             path: path.to_owned(),
             member,
@@ -681,6 +734,7 @@ impl Run<'_> {
             accessed: facts.accessed,
             hits: 0,
             lines: Vec::new(),
+            folder,
             partial: None,
             error: Some(reason),
         });
@@ -759,6 +813,7 @@ impl Run<'_> {
             accessed: facts.accessed,
             hits: matches.hits,
             lines: matches.lines,
+            folder: false,
             partial: matches.partial,
             error: None,
         });

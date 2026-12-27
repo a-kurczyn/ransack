@@ -208,3 +208,4 @@ ERR_EXPORT=Impossible d’écrire %s : %s
 PREV_HIT=Occurrence précédente
 NEXT_HIT=Occurrence suivante
 KEY_F3=Aller à l’occurrence suivante ou précédente dans un fichier
+KIND_FOLDER=Dossier

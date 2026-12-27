@@ -206,3 +206,4 @@ ERR_EXPORT=Impossibile scrivere %s: %s
 PREV_HIT=Occorrenza precedente
 NEXT_HIT=Occorrenza successiva
 KEY_F3=Vai all’occorrenza successiva o precedente in un file
+KIND_FOLDER=Cartella

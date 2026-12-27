@@ -203,3 +203,4 @@ ERR_EXPORT=%s を書き込めませんでした: %s
 PREV_HIT=前の一致
 NEXT_HIT=次の一致
 KEY_F3=ファイル内の次または前の一致へ移動
+KIND_FOLDER=フォルダー

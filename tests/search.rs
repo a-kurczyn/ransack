@@ -992,3 +992,164 @@ fn whole_words_in_regular_expressions_and_boolean_terms() {
     let found = word_hits("int NOT long", false, Syntax::Boolean, files);
     assert_eq!(found, [("a".to_owned(), 1)]);
 }
+
+fn folders_tree() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "FOTOS_ACTUALIZADO/a.jpg", b"x");
+    write(root, "deep/er/fotos_actualizado/b.jpg", b"x");
+    write(root, "deep/note.txt", b"needle");
+    write(root, "empty_actualizado/.keep", b"");
+    fs::create_dir_all(root.join("really_empty_actualizado")).unwrap();
+    write(root, "actualizado.txt", b"hello");
+    dir
+}
+
+#[test]
+fn a_name_search_lists_matching_folders() {
+    let dir = folders_tree();
+    let found = run(Query {
+        name: name("actualizado"),
+        ..query(dir.path())
+    });
+    assert_eq!(
+        found,
+        [
+            "FOTOS_ACTUALIZADO",
+            "actualizado.txt",
+            "deep/er/fotos_actualizado",
+            "empty_actualizado",
+            "really_empty_actualizado",
+        ]
+    );
+}
+
+#[test]
+fn listed_folders_say_so_and_have_no_size_or_hits() {
+    let dir = folders_tree();
+    let handle = spawn(Query {
+        name: name("FOTOS_ACTUALIZADO"),
+        ..query(dir.path())
+    });
+    let mut all: Vec<Found> = handle.results.iter().collect();
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|f| f.folder && f.size == 0 && f.hits == 0));
+    assert!(all.iter().all(|f| f.partial.is_none() && f.error.is_none()));
+    assert!(all.iter().all(|f| f.modified.is_some()));
+    assert_eq!(handle.shared.found.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn wildcards_and_boolean_names_reach_folders() {
+    let dir = folders_tree();
+    let wild = run(Query {
+        name: name("*_actualizado"),
+        ..query(dir.path())
+    });
+    assert_eq!(
+        wild,
+        [
+            "FOTOS_ACTUALIZADO",
+            "deep/er/fotos_actualizado",
+            "empty_actualizado",
+            "really_empty_actualizado",
+        ]
+    );
+    let boolean = run(Query {
+        name: Some(Matcher::name("fotos AND NOT empty", true, Syntax::Boolean).unwrap()),
+        ..query(dir.path())
+    });
+    assert_eq!(boolean, ["FOTOS_ACTUALIZADO", "deep/er/fotos_actualizado"]);
+}
+
+#[test]
+fn the_folder_searched_is_not_listed_and_without_subfolders_only_its_children_are() {
+    let dir = folders_tree();
+    let root_name = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let all = run(Query {
+        name: name(&root_name),
+        ..query(dir.path())
+    });
+    assert!(all.is_empty(), "{all:?}");
+    let top = run(Query {
+        name: name("actualizado"),
+        subfolders: false,
+        ..query(dir.path())
+    });
+    assert_eq!(
+        top,
+        [
+            "FOTOS_ACTUALIZADO",
+            "actualizado.txt",
+            "empty_actualizado",
+            "really_empty_actualizado",
+        ]
+    );
+}
+
+#[test]
+fn folders_are_not_listed_when_looking_for_text_or_with_a_size_limit() {
+    let dir = folders_tree();
+    let text = run(Query {
+        name: name("deep"),
+        content: content("needle"),
+        ..query(dir.path())
+    });
+    assert!(text.is_empty(), "name 'deep' is on no file: {text:?}");
+    let by_text = run(Query {
+        content: content("needle"),
+        ..query(dir.path())
+    });
+    assert_eq!(by_text, ["deep/note.txt"]);
+    let sized = run(Query {
+        name: name("actualizado"),
+        min_size: Some(1),
+        ..query(dir.path())
+    });
+    assert_eq!(sized, ["actualizado.txt"]);
+}
+
+#[test]
+fn folders_obey_the_date_and_owner_filters() {
+    let dir = folders_tree();
+    let future = SystemTime::now() + Duration::from_secs(3600);
+    let late = run(Query {
+        name: name("actualizado"),
+        modified: DateRange {
+            from: Some(future),
+            until: None,
+        },
+        ..query(dir.path())
+    });
+    assert!(late.is_empty(), "{late:?}");
+    let other = run(Query {
+        name: name("actualizado"),
+        owner: Some(u32::MAX - 1),
+        ..query(dir.path())
+    });
+    assert!(other.is_empty(), "{other:?}");
+}
+
+#[test]
+fn a_folder_that_cannot_be_opened_is_still_reported_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folders_tree();
+    let locked = dir.path().join("locked_actualizado");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let handle = spawn(Query {
+        name: name("locked_actualizado"),
+        ..query(dir.path())
+    });
+    let all: Vec<Found> = handle.results.iter().collect();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    // Once, in red.
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(all[0].folder && all[0].error.is_some());
+}

@@ -208,3 +208,4 @@ ERR_EXPORT=No se pudo escribir %s: %s
 PREV_HIT=Coincidencia anterior
 NEXT_HIT=Coincidencia siguiente
 KEY_F3=Ir a la coincidencia siguiente o anterior en un archivo
+KIND_FOLDER=Carpeta

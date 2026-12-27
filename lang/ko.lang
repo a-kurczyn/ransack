@@ -203,3 +203,4 @@ ERR_EXPORT=%s에 쓸 수 없습니다: %s
 PREV_HIT=이전 일치
 NEXT_HIT=다음 일치
 KEY_F3=파일에서 다음 또는 이전 일치로 이동
+KIND_FOLDER=폴더

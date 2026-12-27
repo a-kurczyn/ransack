@@ -208,3 +208,4 @@ ERR_EXPORT=%s konnte nicht geschrieben werden: %s
 PREV_HIT=Vorheriger Treffer
 NEXT_HIT=Nächster Treffer
 KEY_F3=Zum nächsten oder vorherigen Treffer in einer Datei
+KIND_FOLDER=Ordner

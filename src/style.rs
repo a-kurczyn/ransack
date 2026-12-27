@@ -252,6 +252,46 @@ pub enum Icon {
     Menu,
 }
 
+/// A small icon for a row of the results: a folder, or a page for a file.
+/// Drawn in `rect`, in `color`; a folder is filled.
+pub fn paint_entry(painter: &egui::Painter, rect: Rect, folder: bool, color: Color32) {
+    let at = |x: f32, y: f32| rect.min + Vec2::new(x * rect.width(), y * rect.height());
+    if folder {
+        let shape = vec![
+            at(0.0, 0.12),
+            at(0.38, 0.12),
+            at(0.52, 0.3),
+            at(1.0, 0.3),
+            at(1.0, 0.92),
+            at(0.0, 0.92),
+        ];
+        painter.add(egui::Shape::convex_polygon(shape, color, Stroke::NONE));
+    } else {
+        let stroke = Stroke::new(1.1, color);
+        let page = vec![
+            at(0.14, 0.04),
+            at(0.58, 0.04),
+            at(0.86, 0.32),
+            at(0.86, 0.96),
+            at(0.14, 0.96),
+        ];
+        painter.add(egui::Shape::closed_line(page, stroke));
+        painter.add(egui::Shape::line(
+            vec![at(0.58, 0.04), at(0.58, 0.32), at(0.86, 0.32)],
+            stroke,
+        ));
+    }
+}
+
+/// The colour of a folder's icon.
+pub fn folder_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xE0, 0xAC, 0x3E)
+    } else {
+        Color32::from_rgb(0xE6, 0xA7, 0x23)
+    }
+}
+
 /// The side of every square button: as tall as a text button.
 pub fn tool_size(ui: &egui::Ui) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y)

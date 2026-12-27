@@ -208,3 +208,4 @@ ERR_EXPORT=Não foi possível gravar %s: %s
 PREV_HIT=Ocorrência anterior
 NEXT_HIT=Próxima ocorrência
 KEY_F3=Ir para a próxima ocorrência ou a anterior em um arquivo
+KIND_FOLDER=Pasta

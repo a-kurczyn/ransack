@@ -243,3 +243,4 @@ ERR_EXPORT=Could not write %s: %s
 PREV_HIT=Previous match
 NEXT_HIT=Next match
 KEY_F3=Go to the next or previous match in a file
+KIND_FOLDER=Folder
