@@ -30,15 +30,23 @@
   <screenshots>
     <screenshot type="default">
       <caption>Search results with the matching lines</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.4/docs/screenshot.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.5/docs/screenshot.png</image>
     </screenshot>
     <screenshot>
       <caption>Advanced search options</caption>
-      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.4/docs/advanced.png</image>
+      <image>https://raw.githubusercontent.com/a-kurczyn/ransack/v1.0.5/docs/advanced.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.5" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Name searches also list matching folders, and every name has a small icon in front</li>
+          <li>A folder that cannot be opened is shown in red</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.4" date="2026-12-16">
       <description>
         <ul>
