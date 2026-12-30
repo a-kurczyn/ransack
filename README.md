@@ -29,6 +29,8 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
   after it, so `cat` is not found in `concat` or `cats`.
 - **Documents and archives.** Reads text files, PDF, DOCX, XLSX, PPTX, ODT, ODS and ODP, and
   optionally searches inside zip, jar, 7z, rar and tar files (plain, gz, xz, bz2 and zst), including archives inside archives.
+- **Choose what is read.** Under **Search inside**, tick any of documents, other files, binaries
+  and archives. Untick **Other files** to search only office documents and archives.
 - **Filters** by size, modified, created and last access dates, owner, group and permissions.
 - **Several folders at once.** Folders that overlap are searched once.
 - **Search within results**: narrow a search to the selected files, or to the whole result list.
@@ -181,6 +183,110 @@ a file, which means its folder.
 
 The arrows beside the fields list your recent entries.
 
+### How a search works
+
+A search has up to three parts, and a file is listed only if it passes every part you filled in.
+
+1. **Where.** The folders in **Look in**, with their subfolders when the two-folders button is lit.
+   Hidden files are included and symlinks are not followed.
+2. **Name.** The **File name** field is checked against each name, before anything is opened.
+   A plain name matches any part of it, `*` and `?` make it match the whole name, and boolean or
+   regular expression syntax can be chosen under the sliders button. If you only fill in this
+   field, Ransack never reads file contents, so it is the fastest kind of search.
+3. **Contents.** The **Containing text** field makes Ransack open the files that passed the
+   name and the filters, and look inside. This is where the **Search inside** options matter.
+
+The size, date, owner, group and permission filters are checked before a file is opened, so a
+file that fails them is never read.
+
+#### What kind of file is it?
+
+For the **Search inside** options, Ransack puts each file in one group. It goes by the file's
+extension, upper or lower case, and by a quick look at the start of the file:
+
+| Group | Which files | How they are read |
+|-------|-------------|-------------------|
+| Documents | `.pdf`, `.docx`, `.docm`, `.xlsx`, `.xlsm`, `.pptx`, `.pptm`, `.odt`, `.ods`, `.odp` | The text is extracted first, then searched |
+| Archives | `.zip`, `.jar`, `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tbz2`, `.tar.zst`, `.7z`, `.rar`, and split sets such as `.part1.rar`, `.r00`, `.001` | Opened, and each file inside is searched |
+| Binaries | Any other file with a zero byte near its start: programs, libraries, images, audio, video, databases, `.doc` and `.xls` | The printable text inside is searched |
+| Other files | Everything else: plain text, source code, logs, markdown, CSV | Searched as text |
+
+A renamed file keeps the group its extension gives it: a PDF called `report.dat` is an ordinary
+file, and a `.pdf` that is really something else is read as a PDF and may show as unreadable.
+
+#### Search inside
+
+These four checkboxes sit in the advanced options. They choose which of the groups above are
+opened **when you type a Containing text**.
+
+| Option | When it is ticked | When it is not |
+|--------|-------------------|----------------|
+| **Documents** | PDF and office files are searched through their extracted text | They are skipped |
+| **Other files** | Text files and anything not in another group are searched | They are skipped, so the search covers only documents and archives (leave **Archives** and **Documents** ticked) |
+| **Binaries** | Files with a zero byte near the start are searched too, which is slower and can match by chance | They are skipped |
+| **Archives** | Archives are opened. Each member is matched by name and searched for the text | An archive is an ordinary file, read like any other and skipped if it is binary |
+
+How they behave without a **Containing text**:
+
+- **Documents**, **Other files** and **Binaries** do nothing. Every file whose name matches is
+  listed, whatever its group.
+- **Archives** still matters. When ticked, the **File name** is also matched against the names of
+  the files inside archives, and the matches are listed in blue.
+
+A few more details:
+
+- A file inside an archive is never left out by **Other files**: opening the archive means its
+  members are searched.
+- A **Hex** search reads files as they are, so **Documents** and **Binaries** do not apply to it.
+  **Other files** and **Archives** still do.
+- A file that is skipped is still counted in the totals, but nothing is read from it.
+
+#### Examples
+
+The screenshots search a small made-up folder, `/var/tmp/demo`, for the word `invoice`. It holds:
+
+```
+projects/   notes.txt  todo.md  billing.py     text files that mention an invoice
+            readme.txt                         a text file that does not
+office/     Letter to Acme.docx  Contract.pdf  documents that mention one
+            Holiday plan.docx  Menu.pdf        documents that do not
+backup/     2025-mail.zip                      holds mail-117.txt, which mentions one
+programs/   billing-tool                       a binary with the word inside
+photos/     IMG_0042.jpg                       an image with the word inside
+```
+
+**The defaults** (**Documents** and **Other files** ticked). The three text files and the two
+documents are found. The zip, the program and the image are not, because they are not opened.
+
+![Searching for invoice with the defaults: three text files, a Word document and a PDF](docs/inside-default.png)
+
+**With Binaries ticked.** The program and the image are searched too. The zip is a binary as
+well, but its text is compressed, so nothing is found in it this way.
+
+![The same search with Binaries on: the program and the image are listed as well](docs/inside-binaries.png)
+
+**With Archives ticked.** The zip is opened, and `mail-117.txt` inside it is listed in blue, with
+the archive as its location.
+
+![The same search with Archives on: mail-117.txt, from inside the zip, is listed in blue](docs/inside-archives.png)
+
+**With Other files unticked and Archives ticked.** Only documents and archives are searched, so
+the text files are left out. The Word document, the PDF and the file inside the zip remain.
+
+![Other files unticked: only the Word document, the PDF and the file inside the zip are listed](docs/inside-documents-only.png)
+
+**A name search, with Archives ticked.** The field **File name** has `mail` and **Containing text**
+is empty, so nothing is read. The zip is listed because of its own name, and `mail-117.txt`
+because the zip is opened to look at the names inside it. With **Archives** unticked only the zip
+would be listed.
+
+![Searching the name mail with Archives on: the zip and the file inside it](docs/inside-names.png)
+
+**Seeing the matches.** Click a result to see its matching lines in the **Hits** panel. For a
+document these are lines of its extracted text. The panel opens scrolled to the first match, even if it is far to the right.
+
+![The Hits panel for Letter to Acme.docx, with the word invoice highlighted](docs/inside-hits.png)
+
 ### Buttons
 
 | Button | Name | Action |
@@ -234,7 +340,8 @@ The arrow on the **Type** header picks which types are shown. This filter is not
 - **Containing text** is matched line by line. A boolean expression is judged over the whole
   file, and words side by side mean `AND`. Its operators are written in upper case.
 - Text files may be UTF-8, UTF-16 with BOM or Latin-1. Files with a zero byte near the start are
-  binary: they are skipped unless **Binaries** is on, and `.doc` and `.xls` are among them.
+  binary: they are skipped unless **Binaries** is on, and `.doc` and `.xls` are among them. See
+  [How a search works](#how-a-search-works) for the four **Search inside** groups.
 - With **Binaries** on, the text in binary files is found in runs of at least four printable
   characters, either single-byte or UTF-16LE (common in Windows programs). Results show the byte
   offset. This is slower than searching text files.
@@ -268,9 +375,10 @@ The sliders button opens the advanced options:
 |--------|--------|---------|
 | File name syntax | Plain and wildcards, boolean, regular expression | Plain |
 | Content syntax | Plain, boolean, regular expression, hex | Plain |
-| Documents | Search inside PDF and office files | On |
+| Documents | Search the text of PDF and office files | On |
+| Other files | Search text files and anything that is not a document, binary or archive | On |
 | Binaries | Find text inside binary files | Off |
-| Archives | Search inside archives | Off |
+| Archives | Open archives, and match names and text inside them | Off |
 | Whole words | Only find the text as whole words | Off |
 | Minimum and maximum size | A number, in bytes, KB, MB or GB | None |
 | Modified, created, last access | From and to dates | None |
