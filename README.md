@@ -283,9 +283,10 @@ would be listed.
 ![Searching the name mail with Archives on: the zip and the file inside it](docs/inside-names.png)
 
 **Seeing the matches.** Click a result to see its matching lines in the **Hits** panel. For a
-document these are lines of its extracted text. The panel opens scrolled to the first match, even if it is far to the right.
+document these are lines of its extracted text. The panel opens scrolled to the first match, even
+if it is far to the right, and the arrow buttons (or **F3**) move to the next one.
 
-![The Hits panel for Letter to Acme.docx, with the word invoice highlighted](docs/inside-hits.png)
+![The Hits panel for billing.py: both matches highlighted, the current one in orange](docs/inside-hits.png)
 
 ### Buttons
 
