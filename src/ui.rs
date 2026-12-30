@@ -1283,9 +1283,11 @@ impl App {
     fn hits(&mut self, ui: &mut egui::Ui) {
         if self.hit.0 != self.focus {
             self.hit = (self.focus, 0);
+            // A newly chosen file opens at its first match.
+            self.show_hit = true;
         }
         let mut current = self.hit.1;
-        let mut show = std::mem::take(&mut self.show_hit);
+        let mut show = self.show_hit;
         let covered = self.about.is_some()
             || self.preferences
             || self.help
@@ -1365,6 +1367,8 @@ impl App {
         };
         let number = TextFormat::simple(font, ui.visuals().weak_text_color());
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
+        // The lines are here, so the jump to the match happens now, once.
+        self.show_hit = false;
         let mut area = egui::ScrollArea::both().auto_shrink(false);
         if show && at_hit.0 != usize::MAX {
             // Only the lines in view are drawn, so the line is brought there
