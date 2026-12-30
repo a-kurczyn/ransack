@@ -194,6 +194,7 @@ fn build_query(
         documents: settings.documents,
         binaries: settings.binaries,
         archives: settings.archives,
+        documents_and_archives_only: !settings.other_files,
         unpack_limit: Some(unpack_limit(settings)),
         min_size,
         max_size,
@@ -2172,6 +2173,8 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut settings.documents, tr("DOCUMENTS"))
                     .on_hover_text(tr("DOCUMENTS_TIP"));
+                ui.checkbox(&mut settings.other_files, tr("OTHER_FILES"))
+                    .on_hover_text(tr("OTHER_FILES_TIP"));
                 ui.checkbox(&mut settings.binaries, tr("BINARIES"))
                     .on_hover_text(tr("BINARIES_TIP"));
                 ui.checkbox(&mut settings.archives, tr("ARCHIVES"))

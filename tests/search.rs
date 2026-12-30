@@ -1186,3 +1186,149 @@ fn a_locked_folder_is_reported_once_with_or_without_subfolders() {
         assert_eq!(errors, 1, "subfolders {subfolders}");
     }
 }
+
+fn mixed_tree() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "plain.txt", b"the needle\n");
+    write(root, "program.bin", b"\0\0needle in a program\0\0");
+    write(root, "notes.md", b"needle again\n");
+    write(
+        root,
+        "doc.docx",
+        &zip_bytes(&[(
+            "word/document.xml",
+            b"<w:document><w:body><w:p><w:r><w:t>a needle here</w:t></w:r></w:p></w:body></w:document>",
+        )]),
+    );
+    write(
+        root,
+        "bundle.zip",
+        &zip_bytes(&[
+            ("inside.txt", b"needle in the bundle\n"),
+            ("other.log", b"nothing\n"),
+        ]),
+    );
+    write(
+        root,
+        "sub/second.tar.gz",
+        &tar_gz_bytes("deep.txt", b"a needle in a tarball\n"),
+    );
+    dir
+}
+
+#[test]
+fn other_files_can_be_left_out_to_search_only_documents_and_archives() {
+    let dir = mixed_tree();
+    let all = run(Query {
+        content: content("needle"),
+        archives: true,
+        binaries: true,
+        ..query(dir.path())
+    });
+    assert_eq!(
+        all,
+        [
+            "bundle.zip!inside.txt",
+            "doc.docx",
+            "notes.md",
+            "plain.txt",
+            "program.bin",
+            "sub/second.tar.gz!deep.txt",
+        ]
+    );
+    let only = run(Query {
+        content: content("needle"),
+        archives: true,
+        binaries: true,
+        documents_and_archives_only: true,
+        ..query(dir.path())
+    });
+    assert_eq!(
+        only,
+        [
+            "bundle.zip!inside.txt",
+            "doc.docx",
+            "sub/second.tar.gz!deep.txt"
+        ],
+        "the text and binary files are not read; what is inside an archive still is"
+    );
+}
+
+#[test]
+fn leaving_other_files_out_leaves_documents_or_archives_alone_when_those_are_off() {
+    let dir = mixed_tree();
+    let documents = run(Query {
+        content: content("needle"),
+        documents_and_archives_only: true,
+        ..query(dir.path())
+    });
+    assert_eq!(documents, ["doc.docx"]);
+    let archives = run(Query {
+        content: content("needle"),
+        archives: true,
+        documents: false,
+        documents_and_archives_only: true,
+        ..query(dir.path())
+    });
+    assert_eq!(
+        archives,
+        ["bundle.zip!inside.txt", "sub/second.tar.gz!deep.txt"]
+    );
+    let nothing = run(Query {
+        content: content("needle"),
+        documents: false,
+        documents_and_archives_only: true,
+        ..query(dir.path())
+    });
+    assert!(nothing.is_empty(), "{nothing:?}");
+}
+
+#[test]
+fn leaving_other_files_out_does_not_change_a_search_by_name() {
+    let dir = mixed_tree();
+    let found = run(Query {
+        name: name("*"),
+        documents_and_archives_only: true,
+        ..query(dir.path())
+    });
+    assert!(found.contains(&"plain.txt".to_owned()), "{found:?}");
+    assert!(found.contains(&"program.bin".to_owned()), "{found:?}");
+}
+
+#[test]
+fn leaving_other_files_out_applies_to_hex_searches_too() {
+    let dir = mixed_tree();
+    let hex = Some(Matcher::content("x6e6565646c65", true, Syntax::Hex).unwrap());
+    let all = run(Query {
+        content: hex.clone(),
+        ..query(dir.path())
+    });
+    assert!(
+        all.contains(&"plain.txt".to_owned()) && all.contains(&"program.bin".to_owned()),
+        "{all:?}"
+    );
+    let only = run(Query {
+        content: hex,
+        documents_and_archives_only: true,
+        ..query(dir.path())
+    });
+    assert!(
+        !only.contains(&"plain.txt".to_owned()) && !only.contains(&"program.bin".to_owned()),
+        "{only:?}"
+    );
+}
+
+#[test]
+fn leaving_other_files_out_applies_to_a_selection_as_well() {
+    let dir = mixed_tree();
+    let (plain, docx) = (dir.path().join("plain.txt"), dir.path().join("doc.docx"));
+    let selection = Selection::new([(plain.as_path(), None), (docx.as_path(), None)]);
+    let found = run(Query {
+        content: content("needle"),
+        selection: Some(Arc::new(selection)),
+        documents_and_archives_only: true,
+        ..query(dir.path())
+    });
+    assert_eq!(found, ["doc.docx"]);
+}

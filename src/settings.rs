@@ -91,6 +91,8 @@ pub struct Settings {
     pub documents: bool,
     pub archives: bool,
     pub binaries: bool,
+    /// Files that are neither documents nor archives are searched too.
+    pub other_files: bool,
     /// Text is only found as whole words.
     pub whole_words: bool,
     /// Index into the size units.
@@ -141,6 +143,7 @@ impl Default for Settings {
             documents: true,
             archives: false,
             binaries: false,
+            other_files: true,
             whole_words: false,
             unit: 1,
             min: String::new(),

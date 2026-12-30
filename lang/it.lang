@@ -207,3 +207,5 @@ PREV_HIT=Occorrenza precedente
 NEXT_HIT=Occorrenza successiva
 KEY_F3=Vai all’occorrenza successiva o precedente in un file
 KIND_FOLDER=Cartella
+OTHER_FILES=Altri file
+OTHER_FILES_TIP=File di testo e binari, tutto ciò che non è un documento né un archivio

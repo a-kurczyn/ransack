@@ -117,6 +117,9 @@ pub struct Query {
     /// Also search the text inside binary files.
     pub binaries: bool,
     pub archives: bool,
+    /// Read only the documents and the archives among the files on disk, not
+    /// the rest. What is inside an archive is searched all the same.
+    pub documents_and_archives_only: bool,
     /// Largest file that is unpacked to be searched: an archive inside an
     /// archive, or a file in a solid or split RAR. `None` for [`UNPACK_LIMIT`].
     pub unpack_limit: Option<u64>,
@@ -184,6 +187,15 @@ impl Query {
             && self
                 .permissions
                 .is_none_or(|p| facts.mode.is_some_and(|mode| p.matches(mode)))
+    }
+
+    /// Whether a file is left unread for being neither a document nor an
+    /// archive, which the query leaves out.
+    fn skips_other(&self, name: &str) -> bool {
+        self.documents_and_archives_only
+            && self.content.is_some()
+            && extract::kind(name).is_none()
+            && archive_kind(&volumes::archive_name(name)).is_none()
     }
 
     fn skips_contents(&self, name: &str) -> bool {
@@ -585,7 +597,8 @@ impl Run<'_> {
             && q.owner.is_none()
             && q.group.is_none()
             && q.permissions.is_none()
-            && !q.skips_contents(&name);
+            && !q.skips_contents(&name)
+            && !q.skips_other(&name);
         if opens_anyway
             && let Ok(file) = open(path)
             && let Ok(meta) = file.metadata()
@@ -659,7 +672,10 @@ impl Run<'_> {
         self.count();
 
         let mut failed = false;
-        if !self.query.skips_contents(name) && self.query.metadata_ok(name, size, facts) {
+        if !self.query.skips_contents(name)
+            && !self.query.skips_other(name)
+            && self.query.metadata_ok(name, size, facts)
+        {
             // Counted so that large files know how many threads are free.
             self.shared.busy.fetch_add(1, Ordering::Relaxed);
             let matches = match &self.query.content {

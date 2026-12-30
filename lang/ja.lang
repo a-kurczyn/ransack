@@ -204,3 +204,5 @@ PREV_HIT=前の一致
 NEXT_HIT=次の一致
 KEY_F3=ファイル内の次または前の一致へ移動
 KIND_FOLDER=フォルダー
+OTHER_FILES=その他のファイル
+OTHER_FILES_TIP=テキストファイルとバイナリファイル。文書でもアーカイブでもないすべてのファイル

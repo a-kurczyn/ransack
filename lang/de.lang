@@ -209,3 +209,5 @@ PREV_HIT=Vorheriger Treffer
 NEXT_HIT=Nächster Treffer
 KEY_F3=Zum nächsten oder vorherigen Treffer in einer Datei
 KIND_FOLDER=Ordner
+OTHER_FILES=Andere Dateien
+OTHER_FILES_TIP=Text- und Binärdateien, alles außer Dokumenten und Archiven
