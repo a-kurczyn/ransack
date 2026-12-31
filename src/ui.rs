@@ -1269,10 +1269,18 @@ impl App {
                     }
                     let seconds = run.elapsed().as_secs_f64();
                     if seconds > 0.0 {
-                        let bytes = shared.bytes.load(Ordering::Relaxed);
-                        let speed = human_size((bytes as f64 / seconds) as u64);
+                        // Names only: nothing is read, so it is items a second.
+                        let reading = self.query.as_ref().is_some_and(|q| q.content.is_some());
+                        let text = if reading {
+                            let bytes = shared.bytes.load(Ordering::Relaxed);
+                            let speed = human_size((bytes as f64 / seconds) as u64);
+                            trf("SPEED_VALUE", &[&speed])
+                        } else {
+                            let items = (checked as f64 / seconds) as u64;
+                            trf("SPEED_ITEMS", &[&thousands(items)])
+                        };
                         ui.label(tr("SPEED_LABEL"));
-                        ui.label(trf("SPEED_VALUE", &[&speed]));
+                        ui.label(text);
                         ui.end_row();
                     }
                 }

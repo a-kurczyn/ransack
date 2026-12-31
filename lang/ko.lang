@@ -208,3 +208,4 @@ OTHER_FILES=기타 파일
 OTHER_FILES_TIP=텍스트 및 바이너리 파일, 문서나 압축 파일이 아닌 모든 파일
 SPEED_LABEL=속도:
 SPEED_VALUE=%s/s
+SPEED_ITEMS=%s개/초

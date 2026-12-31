@@ -218,3 +218,4 @@ OTHER_FILES=Другие файлы
 OTHER_FILES_TIP=Текстовые и двоичные файлы, всё, что не является документом или архивом
 SPEED_LABEL=Скорость:
 SPEED_VALUE=%s/s
+SPEED_ITEMS=%s элементов/с

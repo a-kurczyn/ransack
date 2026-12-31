@@ -211,3 +211,4 @@ OTHER_FILES=Altri file
 OTHER_FILES_TIP=File di testo e binari, tutto ciò che non è un documento né un archivio
 SPEED_LABEL=Velocità:
 SPEED_VALUE=%s/s
+SPEED_ITEMS=%s elementi/s
