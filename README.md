@@ -29,7 +29,7 @@ endorsed by Mythicsoft, and it shares no code with Agent Ransack.
   after it, so `cat` is not found in `concat` or `cats`.
 - **Documents and archives.** Reads text files, PDF, DOCX, XLSX, PPTX, ODT, ODS and ODP, and
   optionally searches inside zip, jar, 7z, rar and tar files (plain, gz, xz, bz2 and zst), including archives inside archives.
-- **Choose what is read.** Under **Search inside**, tick any of documents, other files, binaries
+- **Choose what is read.** Under **Search inside**, tick any of documents, binaries, other files
   and archives. Untick **Other files** to search only office documents and archives.
 - **Filters** by size, modified, created and last access dates, owner, group and permissions.
 - **Several folders at once.** Folders that overlap are searched once.

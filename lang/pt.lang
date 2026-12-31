@@ -211,3 +211,5 @@ KEY_F3=Ir para a próxima ocorrência ou a anterior em um arquivo
 KIND_FOLDER=Pasta
 OTHER_FILES=Outros arquivos
 OTHER_FILES_TIP=Arquivos de texto e binários, tudo o que não é documento nem arquivo compactado
+SPEED_LABEL=Velocidade:
+SPEED_VALUE=%s/s

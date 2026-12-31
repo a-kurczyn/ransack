@@ -206,3 +206,5 @@ KEY_F3=跳到文件中的下一处或上一处匹配
 KIND_FOLDER=文件夹
 OTHER_FILES=其他文件
 OTHER_FILES_TIP=文本和二进制文件，即不是文档或压缩包的所有文件
+SPEED_LABEL=速度:
+SPEED_VALUE=%s/s

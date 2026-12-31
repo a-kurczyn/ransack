@@ -211,3 +211,5 @@ KEY_F3=Aller à l’occurrence suivante ou précédente dans un fichier
 KIND_FOLDER=Dossier
 OTHER_FILES=Autres fichiers
 OTHER_FILES_TIP=Fichiers texte et binaires, tout ce qui n’est ni un document ni une archive
+SPEED_LABEL=Vitesse :
+SPEED_VALUE=%s/s

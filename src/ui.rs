@@ -1226,23 +1226,26 @@ impl App {
                 ui.label(trn(
                     "FOUND_VALUE",
                     found as u64,
-                    &[&found.to_string(), &size],
+                    &[&thousands(found as u64), &size],
                 ));
                 ui.end_row();
                 if !self.types.is_empty() {
                     ui.label(tr("SHOWN_LABEL"));
                     let (shown, all) = (self.order.len(), self.rows.len());
-                    ui.label(trf("SHOWN_VALUE", &[&shown.to_string(), &all.to_string()]));
+                    ui.label(trf(
+                        "SHOWN_VALUE",
+                        &[&thousands(shown as u64), &thousands(all as u64)],
+                    ));
                     ui.end_row();
                 }
                 ui.label(tr("CHECKED_LABEL"));
-                ui.label(trn("ITEMS", checked, &[&checked.to_string()]));
+                ui.label(trn("ITEMS", checked, &[&thousands(checked)]));
                 ui.end_row();
                 if errors > 0 {
                     let red = ui.visuals().error_fg_color;
                     ui.colored_label(red, tr("UNREADABLE_LABEL"));
                     ui.horizontal(|ui| {
-                        ui.colored_label(red, trn("ITEMS", errors, &[&errors.to_string()]));
+                        ui.colored_label(red, trn("ITEMS", errors, &[&thousands(errors)]));
                         // Some errors have no row to show or hide.
                         if self.unreadable > 0 {
                             let label = tr(if self.hide_unreadable { "VIEW" } else { "HIDE" });
@@ -1262,6 +1265,14 @@ impl App {
                         };
                         ui.label(tr("THREADS_LABEL"));
                         ui.label(text);
+                        ui.end_row();
+                    }
+                    let seconds = run.elapsed().as_secs_f64();
+                    if seconds > 0.0 {
+                        let bytes = shared.bytes.load(Ordering::Relaxed);
+                        let speed = human_size((bytes as f64 / seconds) as u64);
+                        ui.label(tr("SPEED_LABEL"));
+                        ui.label(trf("SPEED_VALUE", &[&speed]));
                         ui.end_row();
                     }
                 }
@@ -2177,10 +2188,10 @@ fn syntax_grid(ui: &mut egui::Ui, settings: &mut Settings) {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut settings.documents, tr("DOCUMENTS"))
                     .on_hover_text(tr("DOCUMENTS_TIP"));
-                ui.checkbox(&mut settings.other_files, tr("OTHER_FILES"))
-                    .on_hover_text(tr("OTHER_FILES_TIP"));
                 ui.checkbox(&mut settings.binaries, tr("BINARIES"))
                     .on_hover_text(tr("BINARIES_TIP"));
+                ui.checkbox(&mut settings.other_files, tr("OTHER_FILES"))
+                    .on_hover_text(tr("OTHER_FILES_TIP"));
                 ui.checkbox(&mut settings.archives, tr("ARCHIVES"))
                     .on_hover_text(tr("ARCHIVES_TIP"));
             });
@@ -2370,6 +2381,19 @@ fn unit_label(unit: usize) -> String {
     }
 }
 
+/// A count with a comma between groups of three digits: 1,234,567.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn human_size(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -2510,6 +2534,17 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_have_commas_between_groups_of_three_digits() {
+        let shown: Vec<_> = [0, 7, 999, 1000, 12_345, 1_234_567, u64::MAX]
+            .map(thousands)
+            .into();
+        assert_eq!(
+            shown,
+            ["0", "7", "999", "1,000", "12,345", "1,234,567", "18,446,744,073,709,551,615"]
+        );
+    }
 
     /// An app that saves nothing, looking in `root`.
     fn app(root: &Path) -> App {
