@@ -207,7 +207,7 @@ extension, upper or lower case, and by a quick look at the start of the file:
 | Group | Which files | How they are read |
 |-------|-------------|-------------------|
 | Documents | `.pdf`, `.docx`, `.docm`, `.xlsx`, `.xlsm`, `.pptx`, `.pptm`, `.odt`, `.ods`, `.odp` | The text is extracted first, then searched |
-| Archives | `.zip`, `.jar`, `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tbz2`, `.tar.zst`, `.7z`, `.rar`, and split sets such as `.part1.rar`, `.r00`, `.001` | Opened, and each file inside is searched |
+| Archives | `.zip`, `.jar`, `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tbz2`, `.tar.zst`, `.7z`, `.rar`, and the volumes of a split set, such as `.part1.rar`, `.r00` or `name.7z.001` | Opened, and each file inside is searched |
 | Binaries | Any other file with a zero byte near its start: programs, libraries, images, audio, video, databases, `.doc` and `.xls` | The printable text inside is searched |
 | Other files | Everything else: plain text, source code, logs, markdown, CSV | Searched as text |
 
@@ -223,7 +223,7 @@ opened **when you type a Containing text**.
 |--------|-------------------|----------------|
 | **Documents** | PDF and office files are searched through their extracted text | They are skipped |
 | **Other files** | Text files and anything not in another group are searched | They are skipped, so the search covers only documents and archives (leave **Archives** and **Documents** ticked) |
-| **Binaries** | Files with a zero byte near the start are searched too, which is slower and can match by chance | They are skipped |
+| **Binaries** | Files with a zero byte near the start are searched too, which is slower and can match by chance. **Other files** must be ticked as well, since a binary file is one of them | They are skipped |
 | **Archives** | Archives are opened. Each member is matched by name and searched for the text | An archive is an ordinary file, read like any other and skipped if it is binary |
 
 How they behave without a **Containing text**:
@@ -237,6 +237,8 @@ A few more details:
 
 - A file inside an archive is never left out by **Other files**: opening the archive means its
   members are searched.
+- The archive files themselves are not left out by **Other files** either. With **Archives**
+  unticked they are read as plain files, and searched only if they are text or **Binaries** is on.
 - A **Hex** search reads files as they are, so **Documents** and **Binaries** do not apply to it.
   **Other files** and **Archives** still do.
 - A file that is skipped is still counted in the totals, but nothing is read from it.
@@ -261,7 +263,7 @@ documents are found. The zip, the program and the image are not, because they ar
 ![Searching for invoice with the defaults: three text files, a Word document and a PDF](docs/inside-default.png)
 
 **With Binaries ticked.** The program and the image are searched too. The zip is a binary as
-well, but its text is compressed, so nothing is found in it this way.
+well, but a zip normally stores its text compressed, so nothing is found in it this way.
 
 ![The same search with Binaries on: the program and the image are listed as well](docs/inside-binaries.png)
 

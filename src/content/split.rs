@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::{
     CHUNK, MAX_LINES, Matches, Part, Resume, SNIFF, breaks_text, lines_part, scan_with,
@@ -23,6 +23,22 @@ pub struct Crew<'a> {
     /// Threads at work now, the caller's included.
     pub busy: &'a AtomicUsize,
     pub limit: usize,
+    /// Adds up the bytes read, as they are read.
+    pub bytes: &'a AtomicU64,
+}
+
+/// A reader that adds what it hands out to a running total.
+pub struct Counted<'a, R> {
+    pub inner: R,
+    pub total: &'a AtomicU64,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.total.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
 }
 
 impl Crew<'_> {
@@ -59,12 +75,16 @@ pub fn scan(
     let mut file = open(job.path)?;
     let mut head = Vec::new();
     (&mut file).take(SNIFF as u64).read_to_end(&mut head)?;
+    crew.bytes.fetch_add(head.len() as u64, Ordering::Relaxed);
     let utf16 = head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]);
     // A resumed file was found to be text by the first scan.
     let binary = job.from.is_none() && head.contains(&0);
     if utf16 || (binary && !job.binaries) || job.matcher.is_bytes() {
         file.rewind()?;
-        let file = file.take(job.size);
+        let file = Counted {
+            inner: file.take(job.size),
+            total: crew.bytes,
+        };
         return scan_with(file, job.matcher, job.binaries, job.first, keep_going);
     }
     let start = match job.from {
@@ -99,6 +119,7 @@ pub fn scan(
         cuts,
         binary,
         first: job.first && !binary && job.matcher.stops_early(),
+        bytes: crew.bytes,
         next: AtomicUsize::new(0),
         earliest: AtomicUsize::new(usize::MAX),
         done: Mutex::new(Vec::new()),
@@ -129,6 +150,7 @@ struct Pieces<'a> {
     cuts: Vec<u64>,
     binary: bool,
     first: bool,
+    bytes: &'a AtomicU64,
     next: AtomicUsize,
     /// The earliest piece with a match, when the first is all that is wanted.
     earliest: AtomicUsize,
@@ -160,7 +182,10 @@ impl Pieces<'_> {
         let (from, to) = (self.cuts[i], self.cuts[i + 1]);
         let part = open(self.job.path).and_then(|mut file| {
             file.seek(SeekFrom::Start(from))?;
-            let piece = file.take(to - from);
+            let piece = Counted {
+                inner: file.take(to - from),
+                total: self.bytes,
+            };
             if self.binary {
                 strings_part(piece, matcher, from, &wanted)
             } else {
@@ -267,9 +292,19 @@ mod tests {
                         from: None,
                         piece,
                     };
-                    let crew = Crew { busy: &busy, limit };
+                    let bytes = AtomicU64::new(0);
+                    let crew = Crew {
+                        busy: &busy,
+                        limit,
+                        bytes: &bytes,
+                    };
                     let open = |p: &Path| File::open(p);
                     let split = scan(&job, &crew, &open, &|| true).unwrap();
+                    if pattern == "absent" && !first {
+                        // Nothing stops the read early, so all of it is counted.
+                        let read = bytes.load(Ordering::Relaxed);
+                        assert!(read >= data.len() as u64, "{read} bytes of {}", data.len());
+                    }
                     assert_eq!(
                         split, whole,
                         "{pattern} first={first} piece={piece} limit={limit}"
@@ -328,9 +363,11 @@ mod tests {
         let matcher = Matcher::content("needle", true, Syntax::Plain).unwrap();
         let open = |p: &Path| File::open(p);
         let busy = AtomicUsize::new(1);
+        let bytes = AtomicU64::new(0);
         let crew = Crew {
             busy: &busy,
             limit: 4,
+            bytes: &bytes,
         };
         let mut job = Job {
             path: file.path(),

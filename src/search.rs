@@ -227,20 +227,6 @@ pub struct Found {
     pub error: Option<String>,
 }
 
-/// A reader that adds what it hands out to a running total.
-struct Counted<'a, R> {
-    inner: R,
-    total: &'a AtomicU64,
-}
-
-impl<R: Read> Read for Counted<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        self.total.fetch_add(n as u64, Ordering::Relaxed);
-        Ok(n)
-    }
-}
-
 /// Counters and controls shared between a running search and its caller.
 #[derive(Default)]
 pub struct Shared {
@@ -808,10 +794,9 @@ impl Run<'_> {
         let crew = split::Crew {
             busy: &self.shared.busy,
             limit: self.shared.threads.load(Ordering::Relaxed),
+            bytes: &self.shared.bytes,
         };
-        let result = split::scan(&job, &crew, &open, &|| self.shared.checkpoint());
-        self.shared.bytes.fetch_add(size, Ordering::Relaxed);
-        result
+        split::scan(&job, &crew, &open, &|| self.shared.checkpoint())
     }
 
     /// `Some` only if the content matched.
@@ -824,7 +809,7 @@ impl Run<'_> {
     ) -> Result<Option<Matches>, String> {
         let keep_going = || self.shared.checkpoint();
         let binaries = self.query.binaries;
-        let reader = Counted {
+        let reader = split::Counted {
             inner: reader,
             total: &self.shared.bytes,
         };
